@@ -3,6 +3,12 @@ import { ArrowLeft, Briefcase, MapPin, ShieldCheck, Star, UserCheck } from 'luci
 import { apiFetch } from '../lib/api';
 import { DEMO_EXPERTS, DEMO_HIGHLIGHTS, DEMO_JOBS } from '../lib/demoData';
 import { formatIQD, formatRelativeTimeAr, formatSalaryRangeIQD } from '../lib/format';
+import {
+  fetchLiveExpertsFromSupabase,
+  fetchLiveJobsFromSupabase,
+  isSupabaseConfigured,
+  subscribeToSupabaseTable,
+} from '../lib/supabase';
 import type { JobListing, UserProfile } from '../types';
 
 interface HomeViewProps {
@@ -20,6 +26,57 @@ export function HomeView({ currentUser, onNavigateTab, onSelectJob, onOpenAuth }
   const [onboardingStep, setOnboardingStep] = useState(0);
 
   useEffect(() => {
+    if (isSupabaseConfigured) {
+      let active = true;
+      const loadFromSupabase = async () => {
+        const [jobsResult, expertsResult] = await Promise.allSettled([
+          fetchLiveJobsFromSupabase(),
+          fetchLiveExpertsFromSupabase(),
+        ]);
+
+        if (!active) return;
+
+        let nextJobsCount = DEMO_HIGHLIGHTS.jobsCount;
+        let nextExpertsCount = DEMO_HIGHLIGHTS.expertsCount;
+        let nextEmployersCount = DEMO_HIGHLIGHTS.employersCount;
+
+        if (jobsResult.status === 'fulfilled') {
+          const liveJobs = jobsResult.value;
+          setFeaturedJobs(liveJobs.slice(0, 4));
+          nextJobsCount = liveJobs.length;
+          const uniqueCompanies = new Set(liveJobs.map((j) => j.company_name).filter(Boolean));
+          if (uniqueCompanies.size > 0) {
+            nextEmployersCount = uniqueCompanies.size;
+          }
+        }
+
+        if (expertsResult.status === 'fulfilled') {
+          const liveExperts = expertsResult.value;
+          setFeaturedExperts(liveExperts.slice(0, 3));
+          nextExpertsCount = liveExperts.length;
+        }
+
+        setHighlights({
+          jobsCount: nextJobsCount,
+          expertsCount: nextExpertsCount,
+          employersCount: nextEmployersCount,
+        });
+      };
+
+      void loadFromSupabase();
+      const unsubJobs = subscribeToSupabaseTable('jobs', () => void loadFromSupabase());
+      const unsubExperts = subscribeToSupabaseTable('experts', () => void loadFromSupabase());
+      const onFocus = () => void loadFromSupabase();
+      window.addEventListener('focus', onFocus);
+
+      return () => {
+        active = false;
+        unsubJobs();
+        unsubExperts();
+        window.removeEventListener('focus', onFocus);
+      };
+    }
+
     apiFetch<{ jobsCount: number; expertsCount: number; employersCount: number }>('/api/public/highlights')
       .then((res) => {
         if (res.jobsCount > 0 || res.expertsCount > 0 || res.employersCount > 0) {
@@ -320,11 +377,15 @@ export function HomeView({ currentUser, onNavigateTab, onSelectJob, onOpenAuth }
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-xs pt-2 border-t border-[#EEE8DC]">
-                <span className="font-bold text-[#173D32] font-mono-num">
-                  {formatIQD(exp.consultation_fee_iqd)}
-                </span>
-                <span className="inline-flex items-center gap-1 text-[#B69A68] font-semibold tabular-nums">
+              <div className="flex items-center justify-between text-xs pt-2 border-t border-[#EEE8DC] gap-2">
+                <div className="min-w-0">
+                  <span className="font-bold text-[#687C5B]">الاستشارة: مجاناً</span>
+                  <span className="text-[#D8C3A5] mx-1.5">·</span>
+                  <span className="font-bold text-[#173D32] font-mono-num">
+                    الكورس: {formatIQD(exp.consultation_fee_iqd)}
+                  </span>
+                </div>
+                <span className="inline-flex items-center gap-1 text-[#B69A68] font-semibold tabular-nums shrink-0">
                   <Star className="w-3.5 h-3.5 fill-current" />
                   {exp.rating.toFixed(1)}
                 </span>

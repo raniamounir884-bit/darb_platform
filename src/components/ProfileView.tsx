@@ -308,7 +308,7 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#77766C] mb-1">رسوم الاستشارة (د.ع)</label>
+                  <label className="block text-xs font-medium text-[#77766C] mb-1">رسوم الكورس التدريبي (د.ع)</label>
                   <input
                     type="number"
                     min={0}

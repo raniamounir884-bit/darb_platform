@@ -1,15 +1,62 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, FlatList, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { DEMO_EXPERTS, filterDemoExperts } from '../../src/lib/demoData';
 import { formatIQD, isSupabaseConfigured, supabase } from '../../src/lib/supabase';
 
 const GOVERNORATES = ['الكل', 'بغداد', 'البصرة', 'أربيل'];
+const MAX_FREE_CONSULTATIONS = 4;
+const FREE_QUOTA_STORAGE_KEY = 'darb_expo_free_consults';
 
 export default function ExpertsScreen() {
   const [query, setQuery] = useState('');
   const [gov, setGov] = useState('الكل');
   const [experts, setExperts] = useState<any[]>(() => DEMO_EXPERTS);
+  const [freeUsed, setFreeUsed] = useState(0);
   const hasLiveExpertsRef = useRef<boolean | null>(null);
+
+  const freeRemaining = Math.max(0, MAX_FREE_CONSULTATIONS - freeUsed);
+  const hasExhaustedFree = freeRemaining === 0;
+
+  async function persistFreeUsed(nextCount: number) {
+    const clamped = Math.max(0, Math.min(MAX_FREE_CONSULTATIONS, nextCount));
+    setFreeUsed(clamped);
+    try {
+      await AsyncStorage.setItem(FREE_QUOTA_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore storage error
+    }
+  }
+
+  useEffect(() => {
+    AsyncStorage.getItem(FREE_QUOTA_STORAGE_KEY)
+      .then((val) => {
+        const parsed = Number(val || '0');
+        if (Number.isFinite(parsed) && parsed >= 0) {
+          setFreeUsed(Math.min(MAX_FREE_CONSULTATIONS, parsed));
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
+
+    if (isSupabaseConfigured) {
+      supabase.auth.getUser().then(({ data }) => {
+        if (!data.user) return;
+        supabase
+          .from('consultations')
+          .select('id', { count: 'exact', head: true })
+          .eq('seeker_id', data.user.id)
+          .eq('fee_iqd', 0)
+          .neq('status', 'cancelled')
+          .then(({ count, error }) => {
+            if (!error && typeof count === 'number') {
+              void persistFreeUsed(count);
+            }
+          });
+      });
+    }
+  }, []);
 
   useEffect(() => {
     const applyDemoFilter = () => {
@@ -53,29 +100,96 @@ export default function ExpertsScreen() {
     });
   }, [query, gov]);
 
-  async function requestConsultation(expert: any) {
+  async function processRequest(expert: any, mode: 'consultation' | 'paid_consultation' | 'course') {
+    const isCourse = mode === 'course';
+    const isPaidConsult = mode === 'paid_consultation';
+    const fee = isCourse || isPaidConsult ? expert.consultation_fee_iqd || 40000 : 0;
+
     if (!isSupabaseConfigured || hasLiveExpertsRef.current === false) {
-      Alert.alert('تم بنجاح', `تم إرسال طلب الاستشارة إلى ${expert.name}.`);
+      if (!isCourse && !isPaidConsult) {
+        await persistFreeUsed(freeUsed + 1);
+      }
+      const nextRem = !isCourse && !isPaidConsult ? Math.max(0, MAX_FREE_CONSULTATIONS - (freeUsed + 1)) : freeRemaining;
+      Alert.alert(
+        'تم بنجاح',
+        isCourse
+          ? `تم إرسال طلب التسجيل في الكورس مع ${expert.name} (${formatIQD(fee)}).`
+          : isPaidConsult
+            ? `تم حجز الاستشارة المدفوعة مع ${expert.name} (${formatIQD(fee)}).`
+            : nextRem === 0
+              ? `تم حجز الاستشارة المجانية الرابعة والأخيرة مع ${expert.name}. الاستشارات القادمة ستكون مدفوعة أو عبر التسجيل في كورس.`
+              : `تم حجز الاستشارة المجانية مع ${expert.name} (متبقي ${nextRem} من ${MAX_FREE_CONSULTATIONS} مجانية).`
+      );
       return;
     }
+
     const { data: userRes } = await supabase.auth.getUser();
     if (!userRes.user) {
-      Alert.alert('تم بنجاح', `تم تسجيل طلب الاستشارة التوضيحي مع ${expert.name}.`);
+      if (!isCourse && !isPaidConsult) {
+        await persistFreeUsed(freeUsed + 1);
+      }
+      Alert.alert(
+        'تم بنجاح',
+        isCourse
+          ? `تم تسجيل طلب الالتحاق بالكورس مع ${expert.name} (${formatIQD(fee)}).`
+          : isPaidConsult
+            ? `تم تسجيل طلب الاستشارة المدفوعة مع ${expert.name} (${formatIQD(fee)}).`
+            : `تم تسجيل طلب الاستشارة المجانية مع ${expert.name}.`
+      );
       return;
     }
+
     const { error } = await supabase.from('consultations').insert({
       seeker_id: userRes.user.id,
       expert_id: expert.id,
-      topic: 'استشارة مهنية ومراجعة السيرة الذاتية',
+      topic: isCourse
+        ? `التسجيل في كورس: ${expert.specialty}`
+        : isPaidConsult
+          ? 'استشارة مهنية مدفوعة ومراجعة السيرة الذاتية'
+          : 'استشارة مجانية للطلبة ومراجعة السيرة الذاتية',
       scheduled_date: '2026-12-22',
       scheduled_time: '18:00',
-      fee_iqd: expert.consultation_fee_iqd || 40000,
+      fee_iqd: fee,
     });
+
     if (error) {
-      Alert.alert('خطأ', 'تعذر إرسال طلب الاستشارة.');
+      Alert.alert('خطأ', 'تعذر إرسال الطلب.');
     } else {
-      Alert.alert('تم بنجاح', 'تم إرسال طلب الاستشارة للخبير.');
+      if (!isCourse && !isPaidConsult) {
+        await persistFreeUsed(freeUsed + 1);
+      }
+      Alert.alert(
+        'تم بنجاح',
+        isCourse
+          ? 'تم إرسال طلب التسجيل في الكورس للخبير.'
+          : isPaidConsult
+            ? `تم إرسال طلب الاستشارة المدفوعة للخبير (${formatIQD(fee)}).`
+            : 'تم إرسال طلب الاستشارة المجانية للخبير.'
+      );
     }
+  }
+
+  function submitExpertRequest(expert: any, mode: 'consultation' | 'course') {
+    if (mode === 'course') {
+      void processRequest(expert, 'course');
+      return;
+    }
+
+    if (hasExhaustedFree) {
+      const consultFee = expert.consultation_fee_iqd || 40000;
+      Alert.alert(
+        'انتهى الرصيد المجاني (4 / 4)',
+        `لقد استهلكت 4 استشارات مجانية. للمتابعة مع ${expert.name} يجب الدفع مقابل الاستشارة (${formatIQD(consultFee)}) أو التسجيل في الكورس التدريبي.`,
+        [
+          { text: 'إلغاء', style: 'cancel' },
+          { text: 'تسجيل في الكورس', onPress: () => void processRequest(expert, 'course') },
+          { text: `دفع الاستشارة (${formatIQD(consultFee)})`, onPress: () => void processRequest(expert, 'paid_consultation') },
+        ]
+      );
+      return;
+    }
+
+    void processRequest(expert, 'consultation');
   }
 
   return (
@@ -94,6 +208,13 @@ export default function ExpertsScreen() {
             </Pressable>
           ))}
         </View>
+        <View style={[styles.quotaBanner, hasExhaustedFree && styles.quotaBannerExhausted]}>
+          <Text style={[styles.quotaText, hasExhaustedFree && styles.quotaTextExhausted]}>
+            {hasExhaustedFree
+              ? 'استهلكت جميع الاستشارات المجانية (4 / 4) — يتطلب الحجز الآن الدفع أو التسجيل في كورس'
+              : `رصيد الاستشارات المجانية: متبقي ${freeRemaining} من أصل ${MAX_FREE_CONSULTATIONS} استشارات`}
+          </Text>
+        </View>
       </View>
 
       <FlatList
@@ -111,10 +232,29 @@ export default function ExpertsScreen() {
               {item.governorate} · {item.specialty} · ★ {(item.rating || 4.9).toFixed(1)}
             </Text>
             {item.bio ? <Text style={styles.bio}>{item.bio}</Text> : null}
+            <View style={styles.pricingStrip}>
+              {hasExhaustedFree ? (
+                <Text style={styles.paidConsult}>
+                  الاستشارة: {formatIQD(item.consultation_fee_iqd)}
+                </Text>
+              ) : (
+                <Text style={styles.freeConsult}>
+                  الاستشارة: مجاناً ({freeRemaining}/4)
+                </Text>
+              )}
+              <Text style={styles.fee}>رسوم الكورس: {formatIQD(item.consultation_fee_iqd)}</Text>
+            </View>
             <View style={styles.footer}>
-              <Text style={styles.fee}>{formatIQD(item.consultation_fee_iqd)}</Text>
-              <Pressable style={styles.btn} onPress={() => requestConsultation(item)}>
-                <Text style={styles.btnText}>طلب استشارة</Text>
+              <Pressable style={styles.btn} onPress={() => submitExpertRequest(item, 'course')}>
+                <Text style={styles.btnText}>تسجيل في الكورس</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.btnSecondary, hasExhaustedFree && styles.btnPaidConsult]}
+                onPress={() => submitExpertRequest(item, 'consultation')}
+              >
+                <Text style={styles.btnText}>
+                  {hasExhaustedFree ? `استشارة مدفوعة (${formatIQD(item.consultation_fee_iqd)})` : 'طلب استشارة مجانية'}
+                </Text>
               </Pressable>
             </View>
           </View>
@@ -133,6 +273,10 @@ const styles = StyleSheet.create({
   chipActive: { backgroundColor: '#173D32' },
   chipText: { fontSize: 12, fontWeight: '600', color: '#4B3428' },
   chipTextActive: { color: '#FFFFFF' },
+  quotaBanner: { marginTop: 10, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, backgroundColor: '#EEE8DC', borderWidth: 1, borderColor: '#E5DED1' },
+  quotaBannerExhausted: { backgroundColor: '#F6ECE4', borderColor: '#79543B' },
+  quotaText: { fontSize: 11, fontWeight: '700', color: '#173D32', textAlign: 'right' },
+  quotaTextExhausted: { color: '#4B3428' },
   list: { padding: 16, gap: 12 },
   card: { backgroundColor: '#FFFFFF', borderRadius: 16, padding: 16, borderWidth: 1, borderColor: '#E5DED1' },
   headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
@@ -141,8 +285,13 @@ const styles = StyleSheet.create({
   title: { fontSize: 13, color: '#4B3428', textAlign: 'right', marginTop: 4 },
   meta: { fontSize: 12, color: '#77766C', textAlign: 'right', marginTop: 6 },
   bio: { fontSize: 12, color: '#252D27', textAlign: 'right', marginTop: 8, lineHeight: 19 },
-  footer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#EEE8DC' },
-  fee: { fontSize: 14, fontWeight: '700', color: '#173D32' },
-  btn: { paddingHorizontal: 16, minHeight: 44, borderRadius: 12, backgroundColor: '#173D32', justifyContent: 'center' },
-  btnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  pricingStrip: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#EEE8DC', gap: 8 },
+  freeConsult: { fontSize: 12, fontWeight: '700', color: '#687C5B' },
+  paidConsult: { fontSize: 12, fontWeight: '700', color: '#79543B' },
+  fee: { fontSize: 13, fontWeight: '700', color: '#173D32' },
+  footer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, gap: 8 },
+  btn: { flex: 1, paddingHorizontal: 12, minHeight: 44, borderRadius: 12, backgroundColor: '#173D32', justifyContent: 'center', alignItems: 'center' },
+  btnSecondary: { flex: 1, paddingHorizontal: 12, minHeight: 44, borderRadius: 12, backgroundColor: '#79543B', justifyContent: 'center', alignItems: 'center' },
+  btnPaidConsult: { backgroundColor: '#4B3428' },
+  btnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700', textAlign: 'center' },
 });

@@ -414,7 +414,7 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-[#252D27] mb-1">رسوم الجلسة (د.ع)</label>
+                    <label className="block text-xs font-medium text-[#252D27] mb-1">رسوم الكورس التدريبي (د.ع)</label>
                     <input
                       type="number"
                       min={0}

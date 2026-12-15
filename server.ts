@@ -1007,9 +1007,9 @@ async function startServer() {
     res.json({ experts: rows.map(serializeUser) });
   });
 
-  // Book Consultation
+  // Book Free Consultation (up to 4), Paid Consultation, or Paid Course Enrollment
   app.post('/api/consultations', requireAuth, (req: AuthedRequest, res) => {
-    const { expert_id, topic, scheduled_date, scheduled_time, notes } = req.body ?? {};
+    const { expert_id, booking_type, topic, scheduled_date, scheduled_time, notes } = req.body ?? {};
     const expert = db
       .prepare("SELECT * FROM users WHERE id = ? AND role = 'expert' AND is_suspended = 0")
       .get(String(expert_id)) as Record<string, unknown> | undefined;
@@ -1018,11 +1018,11 @@ async function startServer() {
       return;
     }
     if (expert.id === req.authUser!.id) {
-      res.status(400).json({ error: 'لا يمكنك حجز استشارة مع نفسك.' });
+      res.status(400).json({ error: 'لا يمكنك الحجز مع نفسك.' });
       return;
     }
     if (typeof topic !== 'string' || topic.trim().length < 4) {
-      res.status(400).json({ error: 'يرجى تحديد موضوع الاستشارة.' });
+      res.status(400).json({ error: 'يرجى تحديد الموضوع أو اسم الكورس.' });
       return;
     }
     if (typeof scheduled_date !== 'string' || !scheduled_date.trim() || typeof scheduled_time !== 'string' || !scheduled_time.trim()) {
@@ -1030,8 +1030,31 @@ async function startServer() {
       return;
     }
 
+    const FREE_CONSULTATION_LIMIT = 4;
+    const freeCountRow = db
+      .prepare(
+        "SELECT COUNT(*) as cnt FROM consultations WHERE seeker_id = ? AND fee_iqd = 0 AND status != 'cancelled'"
+      )
+      .get(req.authUser!.id) as { cnt: number };
+    const freeUsed = Number(freeCountRow?.cnt || 0);
+
+    const isCourse = booking_type === 'course';
+    const isPaidConsultation = booking_type === 'paid_consultation';
+
+    if (!isCourse && !isPaidConsultation && freeUsed >= FREE_CONSULTATION_LIMIT) {
+      res.status(400).json({
+        error:
+          'لقد استهلكت جميع الاستشارات المجانية الأربع. يرجى اختيار الدفع لحجز الاستشارة أو التسجيل في الكورس التدريبي.',
+        code: 'FREE_LIMIT_REACHED',
+        free_consultations_used: freeUsed,
+        free_consultations_limit: FREE_CONSULTATION_LIMIT,
+      });
+      return;
+    }
+
     const id = `cons_${crypto.randomUUID()}`;
-    const fee = Number(expert.consultation_fee_iqd || 40000);
+    const expertFee = Number(expert.consultation_fee_iqd || 40000);
+    const fee = isCourse || isPaidConsultation ? expertFee : 0;
     const createdAt = new Date().toISOString();
 
     db.prepare(
@@ -1052,17 +1075,30 @@ async function startServer() {
     createNotification(
       String(expert.id),
       'consultation',
-      'طلب استشارة مهنية جديد',
-      `طلب ${req.authUser!.name} حجز جلسة حول "${topic.trim()}" بتاريخ ${scheduled_date}.`,
+      isCourse
+        ? 'طلب تسجيل جديد في الكورس التدريبي'
+        : isPaidConsultation
+          ? 'طلب استشارة مدفوعة جديد'
+          : 'طلب استشارة مجانية جديد',
+      isCourse
+        ? `طلب ${req.authUser!.name} التسجيل في الكورس "${topic.trim()}" بتاريخ ${scheduled_date}.`
+        : `طلب ${req.authUser!.name} حجز ${isPaidConsultation ? 'استشارة مدفوعة' : 'استشارة مجانية'} حول "${topic.trim()}" بتاريخ ${scheduled_date}.`,
       'experts'
     );
 
-    res.status(201).json({ id, fee_iqd: fee, status: 'pending' });
+    res.status(201).json({
+      id,
+      fee_iqd: fee,
+      status: 'pending',
+      free_consultations_used: fee === 0 ? freeUsed + 1 : freeUsed,
+      free_consultations_limit: FREE_CONSULTATION_LIMIT,
+    });
   });
 
   // List User Consultations (as Seeker or as Expert)
   app.get('/api/consultations', requireAuth, (req: AuthedRequest, res) => {
     const uid = req.authUser!.id;
+    const FREE_CONSULTATION_LIMIT = 4;
     const rows = db
       .prepare(
         `SELECT c.*,
@@ -1075,7 +1111,16 @@ async function startServer() {
          ORDER BY c.created_at DESC`
       )
       .all(uid, uid) as Record<string, unknown>[];
-    res.json({ consultations: rows });
+    const freeCountRow = db
+      .prepare(
+        "SELECT COUNT(*) as cnt FROM consultations WHERE seeker_id = ? AND fee_iqd = 0 AND status != 'cancelled'"
+      )
+      .get(uid) as { cnt: number };
+    res.json({
+      consultations: rows,
+      free_consultations_used: Number(freeCountRow?.cnt || 0),
+      free_consultations_limit: FREE_CONSULTATION_LIMIT,
+    });
   });
 
   // Update Consultation Status

@@ -8,6 +8,11 @@ import {
   formatSalaryRangeIQD,
 } from '../lib/format';
 import {
+  fetchLiveJobsFromSupabase,
+  isSupabaseConfigured,
+  subscribeToSupabaseTable,
+} from '../lib/supabase';
+import {
   IRAQI_GOVERNORATES,
   JOB_CATEGORIES,
   WORK_TYPES,
@@ -40,9 +45,10 @@ export function JobsView({
   const [minSalary, setMinSalary] = useState('0');
   const [showFilters, setShowFilters] = useState(false);
 
+  const [sourceJobs, setSourceJobs] = useState<JobListing[]>(() => DEMO_JOBS);
   const [jobs, setJobs] = useState<JobListing[]>(() => DEMO_JOBS);
   const [applications, setApplications] = useState<JobApplication[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => isSupabaseConfigured);
   const [selectedJob, setSelectedJob] = useState<JobListing | null>(() => {
     if (initialJobId) {
       return DEMO_JOBS.find((j) => j.id === initialJobId) || DEMO_JOBS[0] || null;
@@ -51,15 +57,15 @@ export function JobsView({
   });
   const [mobileModalOpen, setMobileModalOpen] = useState(false);
 
-  const [backendOnline, setBackendOnline] = useState(true);
+  const [backendOnline, setBackendOnline] = useState(() => !isSupabaseConfigured);
   const [usingDemoJobs, setUsingDemoJobs] = useState(false);
   const [localSavedIds, setLocalSavedIds] = useState<Set<string>>(() => new Set());
   const [localAppliedIds, setLocalAppliedIds] = useState<Set<string>>(() => new Set());
   const hasLiveJobsRef = useRef<boolean | null>(null);
 
-  const getFilteredDemoJobs = useCallback(
-    (savedSet: Set<string>, appliedSet: Set<string>) =>
-      filterDemoJobs(DEMO_JOBS, {
+  const applyClientFilters = useCallback(
+    (baseList: JobListing[], savedSet: Set<string>, appliedSet: Set<string>) =>
+      filterDemoJobs(baseList, {
         q: query,
         governorate,
         workType,
@@ -89,7 +95,53 @@ export function JobsView({
     [initialJobId]
   );
 
-  const fetchJobs = useCallback(async () => {
+  // Live Supabase fetch (used whenever VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY are configured)
+  const fetchSupabaseJobs = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+    setLoading(true);
+    try {
+      const liveJobs = await fetchLiveJobsFromSupabase();
+      setBackendOnline(false);
+      setUsingDemoJobs(false);
+      setSourceJobs(liveJobs);
+    } catch {
+      // Automatic backup when Supabase request fails
+      setBackendOnline(false);
+      setUsingDemoJobs(true);
+      setSourceJobs(DEMO_JOBS);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // Re-filter live Supabase or demo backup jobs immediately whenever filters or sourceJobs change
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    const filtered = applyClientFilters(sourceJobs, localSavedIds, localAppliedIds);
+    setJobs(filtered);
+    syncSelectedJob(filtered);
+  }, [sourceJobs, applyClientFilters, localSavedIds, localAppliedIds, syncSelectedJob]);
+
+  // Subscribe to live Supabase changes & window focus when Supabase is configured
+  useEffect(() => {
+    if (!isSupabaseConfigured || subTab === 'applications') return;
+    void fetchSupabaseJobs();
+    const unsubscribe = subscribeToSupabaseTable('jobs', () => {
+      void fetchSupabaseJobs();
+    });
+    const onFocus = () => {
+      void fetchSupabaseJobs();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [subTab, fetchSupabaseJobs]);
+
+  // Fallback Express API fetch when Supabase env vars are not configured
+  const fetchApiJobs = useCallback(async () => {
+    if (isSupabaseConfigured) return;
     setLoading(true);
     const hasFilters = Boolean(
       query.trim() ||
@@ -120,7 +172,7 @@ export function JobsView({
       } else if (!hasFilters) {
         hasLiveJobsRef.current = false;
         setUsingDemoJobs(true);
-        const fallback = getFilteredDemoJobs(localSavedIds, localAppliedIds);
+        const fallback = applyClientFilters(DEMO_JOBS, localSavedIds, localAppliedIds);
         setJobs(fallback);
         syncSelectedJob(fallback);
       } else {
@@ -134,7 +186,7 @@ export function JobsView({
         }
         if (hasLiveJobsRef.current === false) {
           setUsingDemoJobs(true);
-          const fallback = getFilteredDemoJobs(localSavedIds, localAppliedIds);
+          const fallback = applyClientFilters(DEMO_JOBS, localSavedIds, localAppliedIds);
           setJobs(fallback);
           syncSelectedJob(fallback);
         } else {
@@ -146,31 +198,34 @@ export function JobsView({
     } catch {
       setBackendOnline(false);
       setUsingDemoJobs(true);
-      const fallback = getFilteredDemoJobs(localSavedIds, localAppliedIds);
+      const fallback = applyClientFilters(DEMO_JOBS, localSavedIds, localAppliedIds);
       setJobs(fallback);
       syncSelectedJob(fallback);
     } finally {
       setLoading(false);
     }
-  }, [query, governorate, workType, category, minSalary, subTab, getFilteredDemoJobs, localSavedIds, localAppliedIds, syncSelectedJob]);
+  }, [query, governorate, workType, category, minSalary, subTab, applyClientFilters, localSavedIds, localAppliedIds, syncSelectedJob]);
 
   const fetchApplications = useCallback(async () => {
-    if (!currentUser || !backendOnline || usingDemoJobs) {
-      const localApps: JobApplication[] = DEMO_JOBS.filter((j) => localAppliedIds.has(j.id)).map((j) => ({
-        id: `demo_app_${j.id}`,
-        job_id: j.id,
-        job_title: j.title,
-        company_name: j.company_name,
-        governorate: j.governorate,
-        salary_min_iqd: j.salary_min_iqd,
-        salary_max_iqd: j.salary_max_iqd,
-        applicant_id: currentUser?.id || 'demo_user',
-        cover_note: '',
-        cv_file_id: '',
-        cv_filename: '',
-        status: 'pending',
-        created_at: new Date().toISOString(),
-      }));
+    if (!currentUser || !backendOnline || usingDemoJobs || isSupabaseConfigured) {
+      const pool = isSupabaseConfigured ? sourceJobs : DEMO_JOBS;
+      const localApps: JobApplication[] = pool
+        .filter((j) => localAppliedIds.has(j.id))
+        .map((j) => ({
+          id: `demo_app_${j.id}`,
+          job_id: j.id,
+          job_title: j.title,
+          company_name: j.company_name,
+          governorate: j.governorate,
+          salary_min_iqd: j.salary_min_iqd,
+          salary_max_iqd: j.salary_max_iqd,
+          applicant_id: currentUser?.id || 'demo_user',
+          cover_note: '',
+          cv_file_id: '',
+          cv_filename: '',
+          status: 'pending',
+          created_at: new Date().toISOString(),
+        }));
       setApplications(localApps);
       setLoading(false);
       return;
@@ -184,15 +239,15 @@ export function JobsView({
     } finally {
       setLoading(false);
     }
-  }, [currentUser, backendOnline, usingDemoJobs, localAppliedIds]);
+  }, [currentUser, backendOnline, usingDemoJobs, localAppliedIds, sourceJobs]);
 
   useEffect(() => {
     if (subTab === 'applications') {
-      fetchApplications();
-    } else {
-      fetchJobs();
+      void fetchApplications();
+    } else if (!isSupabaseConfigured) {
+      void fetchApiJobs();
     }
-  }, [subTab, fetchJobs, fetchApplications]);
+  }, [subTab, fetchApiJobs, fetchApplications]);
 
   useEffect(() => {
     if (initialJobId) {
@@ -218,7 +273,7 @@ export function JobsView({
   }
 
   async function handleToggleSave(jobId: string) {
-    if (usingDemoJobs || !backendOnline) {
+    if (isSupabaseConfigured || usingDemoJobs || !backendOnline) {
       toggleLocalSave(jobId);
       return;
     }
@@ -253,7 +308,7 @@ export function JobsView({
     );
   }
 
-  const showcaseMode = usingDemoJobs || !backendOnline || !currentUser;
+  const showcaseMode = isSupabaseConfigured || usingDemoJobs || !backendOnline || !currentUser;
 
   return (
     <div className="space-y-6">
