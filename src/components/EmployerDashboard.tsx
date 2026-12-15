@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Briefcase, CheckCircle2, Download, MessageSquare, Plus, Users, XCircle } from 'lucide-react';
-import { apiFetch, downloadProtectedFile } from '../lib/api';
+import { Briefcase, CheckCircle2, MessageSquare, Plus, Users, XCircle } from 'lucide-react';
 import {
   APPLICATION_STATUS_LABELS,
   formatRelativeTimeAr,
   formatSalaryRangeIQD,
 } from '../lib/format';
+import {
+  createJobInSupabase,
+  fetchJobApplicationsFromSupabase,
+  fetchLiveJobsFromSupabase,
+  getSupabaseConfigError,
+  updateBookingStatusInSupabase,
+  updateJobStatusInSupabase,
+} from '../lib/supabase';
 import {
   IRAQI_GOVERNORATES,
   JOB_CATEGORIES,
@@ -30,7 +37,6 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // New job form
   const [title, setTitle] = useState('');
   const [companyName, setCompanyName] = useState(currentUser.company_name || currentUser.name);
   const [governorate, setGovernorate] = useState(currentUser.governorate || 'بغداد');
@@ -44,23 +50,45 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
   const [creating, setCreating] = useState(false);
 
   const loadData = useCallback(async () => {
+    const configErr = getSupabaseConfigError();
+    if (configErr) {
+      setFeedback({ type: 'err', text: configErr });
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     try {
-      const [jobsRes, appsRes] = await Promise.all([
-        apiFetch<{ jobs: JobListing[] }>('/api/employer/jobs'),
-        apiFetch<{ applications: JobApplication[] }>('/api/employer/applications'),
+      const [allJobs, allApps] = await Promise.all([
+        fetchLiveJobsFromSupabase(true),
+        fetchJobApplicationsFromSupabase(),
       ]);
-      setJobs(jobsRes.jobs);
-      setApplications(appsRes.applications);
-    } catch {
-      // ignore
+      const targetCompany = (currentUser.company_name || currentUser.name).trim().toLowerCase();
+      const myJobs = allJobs.filter(
+        (j) =>
+          j.employer_id === currentUser.id ||
+          j.company_name.trim().toLowerCase() === targetCompany
+      );
+      const myApps = allApps.filter(
+        (a) =>
+          !a.company_name ||
+          a.company_name.trim().toLowerCase() === targetCompany ||
+          myJobs.some((j) => j.title === a.job_title)
+      );
+      setJobs(myJobs);
+      setApplications(myApps);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر تحميل بيانات الشركة من Supabase.',
+      });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [currentUser.id, currentUser.company_name, currentUser.name]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
 
   async function handleCreateJob(e: React.FormEvent) {
@@ -76,22 +104,23 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean);
-      const res = await apiFetch<{ job: JobListing }>('/api/jobs', {
-        method: 'POST',
-        body: JSON.stringify({
-          title,
-          company_name: companyName,
-          governorate,
-          work_type: workType,
-          category,
-          salary_min_iqd: Number(salaryMin) || 800000,
-          salary_max_iqd: Number(salaryMax) || 1200000,
-          description,
-          requirements,
-          benefits,
-        }),
+
+      const created = await createJobInSupabase({
+        employer_id: currentUser.id,
+        title,
+        company_name: companyName,
+        company_verified: Boolean(currentUser.verified),
+        governorate,
+        work_type: workType,
+        category,
+        salary_min_iqd: Number(salaryMin) || 800000,
+        salary_max_iqd: Number(salaryMax) || 1200000,
+        description,
+        requirements,
+        benefits,
+        status: currentUser.verified ? 'active' : 'pending',
       });
-      setJobs((prev) => [res.job, ...prev]);
+      setJobs((prev) => [created, ...prev]);
       setTitle('');
       setDescription('');
       setRequirementsText('');
@@ -99,13 +128,13 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
       setTab('jobs');
       setFeedback({
         type: 'ok',
-        text:
-          res.job.status === 'active'
-            ? 'تم نشر الوظيفة بنجاح وأصبحت متاحة للمتقدمين.'
-            : 'تم استلام الوظيفة وهي قيد المراجعة الإدارية قبل النشر لأن حساب الشركة غير موثق بعد.',
+        text: 'تم نشر الوظيفة وحفظها في جدول jobs داخل Supabase بنجاح.',
       });
     } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'تعذر نشر الوظيفة.' });
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر نشر الوظيفة في Supabase.',
+      });
     } finally {
       setCreating(false);
     }
@@ -114,26 +143,26 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
   async function handleToggleJobStatus(job: JobListing) {
     const nextStatus = job.status === 'closed' ? 'active' : 'closed';
     try {
-      const res = await apiFetch<{ job: JobListing }>(`/api/jobs/${job.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status: nextStatus }),
+      const updated = await updateJobStatusInSupabase(job.id, nextStatus);
+      setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, status: updated.status } : j)));
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الوظيفة في Supabase.',
       });
-      setJobs((prev) => prev.map((j) => (j.id === job.id ? res.job : j)));
-    } catch {
-      // ignore
     }
   }
 
   async function handleApplicationStatus(appId: string, status: ApplicationStatus) {
     try {
-      await apiFetch(`/api/employer/applications/${appId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      });
+      await updateBookingStatusInSupabase(appId, status);
       setApplications((prev) => prev.map((a) => (a.id === appId ? { ...a, status } : a)));
-      setFeedback({ type: 'ok', text: 'تم تحديث حالة الطلب وإرسال إشعار للمتقدم.' });
-    } catch {
-      // ignore
+      setFeedback({ type: 'ok', text: 'تم تحديث حالة الطلب في Supabase بنجاح.' });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الطلب في Supabase.',
+      });
     }
   }
 
@@ -274,7 +303,7 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
                   {job.status !== 'pending' && (
                     <button
                       type="button"
-                      onClick={() => handleToggleJobStatus(job)}
+                      onClick={() => void handleToggleJobStatus(job)}
                       className="min-h-[40px] px-3.5 rounded-xl border border-[#E5DED1] bg-white hover:border-[#79543B] text-xs font-semibold text-[#4B3428] transition-colors"
                     >
                       {job.status === 'closed' ? 'إعادة فتح' : 'إغلاق الوظيفة'}
@@ -295,7 +324,7 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
                 <Users className="w-6 h-6" />
               </div>
               <p className="text-base font-bold text-[#102C25]">لا توجد طلبات توظيف واردة بعد</p>
-              <p className="text-sm text-[#77766C]">ستظهر هنا بيانات المتقدمين وسيرهم الذاتية فور التقديم.</p>
+              <p className="text-sm text-[#77766C]">ستظهر هنا بيانات المتقدمين فور التقديم.</p>
             </div>
           ) : (
             applications.map((app) => {
@@ -309,9 +338,6 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
                         {formatRelativeTimeAr(app.created_at)}
                       </p>
                       <h3 className="text-base font-bold text-[#102C25] mt-1">{app.applicant_name}</h3>
-                      <p className="text-xs text-[#77766C] mt-0.5">
-                        {app.applicant_title} · {app.applicant_governorate}
-                      </p>
                     </div>
                     <span className={`px-3 py-1.5 rounded-lg text-xs font-semibold self-start ${statusMeta.tone}`}>
                       {statusMeta.label}
@@ -324,25 +350,8 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
                     </p>
                   )}
 
-                  {app.applicant_skills && app.applicant_skills.length > 0 && (
-                    <p className="text-xs text-[#77766C]">
-                      <span className="font-semibold text-[#4B3428]">المهارات: </span>
-                      {app.applicant_skills.join(' · ')}
-                    </p>
-                  )}
-
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#EEE8DC]">
                     <div className="flex flex-wrap items-center gap-2">
-                      {app.cv_file_id && (
-                        <button
-                          type="button"
-                          onClick={() => downloadProtectedFile(app.cv_file_id, app.cv_filename || 'CV.pdf')}
-                          className="min-h-[40px] px-3.5 rounded-xl border border-[#E5DED1] bg-white hover:border-[#79543B] text-xs font-semibold text-[#4B3428] inline-flex items-center gap-1.5 transition-colors"
-                        >
-                          <Download className="w-3.5 h-3.5 text-[#79543B]" />
-                          <span>تنزيل CV</span>
-                        </button>
-                      )}
                       <button
                         type="button"
                         onClick={() =>
@@ -366,14 +375,14 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => handleApplicationStatus(app.id, 'shortlisted')}
+                        onClick={() => void handleApplicationStatus(app.id, 'shortlisted')}
                         className="min-h-[40px] px-3.5 rounded-xl bg-[#EEE8DC] hover:bg-[#D8C3A5]/60 text-xs font-semibold text-[#4B3428] transition-colors"
                       >
                         ترشيح للمقابلة
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleApplicationStatus(app.id, 'accepted')}
+                        onClick={() => void handleApplicationStatus(app.id, 'accepted')}
                         className="min-h-[40px] px-3.5 rounded-xl bg-[#173D32] hover:bg-[#102C25] text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -381,7 +390,7 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleApplicationStatus(app.id, 'rejected')}
+                        onClick={() => void handleApplicationStatus(app.id, 'rejected')}
                         className="min-h-[40px] px-3.5 rounded-xl border border-[#79543B]/35 hover:bg-[#79543B]/10 text-xs font-semibold text-[#4B3428] inline-flex items-center gap-1 transition-colors"
                       >
                         <XCircle className="w-3.5 h-3.5 text-[#79543B]" />

@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Briefcase, Building2, CheckCircle2, Lock, ShieldCheck, UserCheck, X } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import {
+  fetchProfileByEmailFromSupabase,
+  fetchProfileByIdFromSupabase,
+  getSupabaseConfigError,
+  supabase,
+  upsertProfileInSupabase,
+} from '../lib/supabase';
 import { IRAQI_GOVERNORATES, JOB_CATEGORIES, type UserProfile, type UserRole } from '../types';
 
 interface AuthModalProps {
@@ -31,37 +37,61 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
   const [regSpecialty, setRegSpecialty] = useState<string>(JOB_CATEGORIES[0]);
   const [regFee, setRegFee] = useState('40000');
 
-  // Admin status & form
-  const [adminStatus, setAdminStatus] = useState<{ configured: boolean; mode: 'env' | 'claimed' | 'unclaimed' } | null>(
-    null
-  );
+  // Admin form (authenticated via Supabase Auth + profiles.role = 'admin')
+  const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
-  const [adminConfirm, setAdminConfirm] = useState('');
 
   useEffect(() => {
     setMode(initialMode);
     setError('');
   }, [initialMode, isOpen]);
 
-  useEffect(() => {
-    if (!isOpen || mode !== 'admin') return;
-    apiFetch<{ configured: boolean; mode: 'env' | 'claimed' | 'unclaimed' }>('/api/auth/admin-status')
-      .then(setAdminStatus)
-      .catch(() => setAdminStatus(null));
-  }, [isOpen, mode]);
-
   if (!isOpen) return null;
+
+  function ensureSupabase(): NonNullable<typeof supabase> {
+    const configErr = getSupabaseConfigError();
+    if (configErr || !supabase) {
+      throw new Error(configErr || 'تعذر الاتصال بقاعدة بيانات Supabase.');
+    }
+    return supabase;
+  }
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setError('');
     setLoading(true);
     try {
-      const res = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
+      const client = ensureSupabase();
+      const cleanEmail = loginEmail.trim().toLowerCase();
+      const { data: authData, error: authErr } = await client.auth.signInWithPassword({
+        email: cleanEmail,
+        password: loginPassword,
       });
-      onAuthenticated(res.token, res.user);
+
+      let profile =
+        (authData.user?.id ? await fetchProfileByIdFromSupabase(authData.user.id) : null) ||
+        (await fetchProfileByEmailFromSupabase(cleanEmail));
+
+      if (authErr && !profile) {
+        throw new Error(authErr.message || 'تعذر تسجيل الدخول عبر Supabase.');
+      }
+
+      if (!profile && authData.user) {
+        const meta = authData.user.user_metadata || {};
+        profile = await upsertProfileInSupabase({
+          id: authData.user.id,
+          full_name: String(meta.full_name || cleanEmail.split('@')[0]),
+          email: cleanEmail,
+          role: (meta.role as UserRole) || 'job_seeker',
+          specialty: String(meta.specialty || JOB_CATEGORIES[0]),
+        });
+      }
+
+      if (!profile) {
+        throw new Error('لم يتم العثور على ملف شخصي مطابق لهذا البريد في جدول profiles.');
+      }
+
+      onAuthenticated(authData.session?.access_token || 'supabase_session', profile);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول.');
@@ -74,14 +104,48 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
     setError('');
     setLoading(true);
     try {
-      const res = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/demo', {
-        method: 'POST',
-        body: JSON.stringify({ role }),
+      ensureSupabase();
+      const demoTemplates: Record<
+        'job_seeker' | 'expert' | 'employer',
+        { full_name: string; email: string; role: UserRole; specialty: string; title: string; company_name?: string }
+      > = {
+        job_seeker: {
+          full_name: 'أحمد كريم الربيعي',
+          email: 'ahmed.demo@darb.iq',
+          role: 'job_seeker',
+          specialty: 'تقنية المعلومات والبرمجة',
+          title: 'مطور تطبيقات موبايل',
+        },
+        expert: {
+          full_name: 'م. زيد العبيدي',
+          email: 'zaid.obaidi@darb.iq',
+          role: 'expert',
+          specialty: 'تقنية المعلومات والبرمجة',
+          title: 'مهندس برمجيات رئيسي ومستشار مسار تقني',
+        },
+        employer: {
+          full_name: 'شركة دجلة للحلول الرقمية',
+          email: 'hr.dijlah@darb.iq',
+          role: 'employer',
+          specialty: 'تقنية المعلومات والبرمجة',
+          title: 'مسؤول التوظيف والموارد البشرية',
+          company_name: 'شركة دجلة للحلول الرقمية',
+        },
+      };
+
+      const tpl = demoTemplates[role];
+      const profile = await upsertProfileInSupabase({
+        full_name: tpl.full_name,
+        email: tpl.email,
+        role: tpl.role,
+        specialty: tpl.specialty,
+        title: tpl.title,
+        company_name: tpl.company_name,
       });
-      onAuthenticated(res.token, res.user);
+      onAuthenticated('supabase_session', profile);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر الدخول للحساب التجريبي.');
+      setError(err instanceof Error ? err.message : 'تعذر الدخول للحساب التجريبي في Supabase.');
     } finally {
       setLoading(false);
     }
@@ -92,22 +156,38 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
     setError('');
     setLoading(true);
     try {
-      const res = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: regName,
-          email: regEmail,
-          password: regPassword,
-          role: regRole,
-          governorate: regGov,
-          phone: regPhone,
-          title: regTitle,
-          company_name: regCompany,
-          specialty: regSpecialty,
-          consultation_fee_iqd: Number(regFee) || 40000,
-        }),
+      const client = ensureSupabase();
+      const cleanEmail = regEmail.trim().toLowerCase();
+      const { data: authData, error: signUpErr } = await client.auth.signUp({
+        email: cleanEmail,
+        password: regPassword,
+        options: {
+          data: {
+            full_name: regName.trim(),
+            role: regRole,
+            specialty: regSpecialty,
+          },
+        },
       });
-      onAuthenticated(res.token, res.user);
+
+      if (signUpErr && !signUpErr.message.toLowerCase().includes('already registered')) {
+        throw new Error(signUpErr.message || 'تعذر إنشاء الحساب في Supabase.');
+      }
+
+      const profile = await upsertProfileInSupabase({
+        id: authData.user?.id,
+        full_name: regName.trim(),
+        email: cleanEmail,
+        role: regRole,
+        specialty: regSpecialty,
+        governorate: regGov,
+        phone: regPhone,
+        title: regTitle,
+        company_name: regCompany,
+        consultation_fee_iqd: Number(regFee) || 40000,
+      });
+
+      onAuthenticated(authData.session?.access_token || 'supabase_session', profile);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر إنشاء الحساب.');
@@ -119,18 +199,24 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
   async function handleAdminSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
-    if (adminStatus?.mode === 'unclaimed' && adminPassword !== adminConfirm) {
-      setError('كلمتا المرور غير متطابقتين.');
-      return;
-    }
     setLoading(true);
     try {
-      const endpoint = adminStatus?.mode === 'unclaimed' ? '/api/auth/admin-claim' : '/api/auth/admin-login';
-      const res = await apiFetch<{ token: string; user: UserProfile }>(endpoint, {
-        method: 'POST',
-        body: JSON.stringify({ password: adminPassword }),
+      const client = ensureSupabase();
+      const cleanEmail = adminEmail.trim().toLowerCase();
+      const { data: authData, error: authErr } = await client.auth.signInWithPassword({
+        email: cleanEmail,
+        password: adminPassword,
       });
-      onAuthenticated(res.token, res.user);
+      if (authErr) {
+        throw new Error(authErr.message || 'تعذر التحقق من بيانات حساب الإدارة في Supabase.');
+      }
+      const profile =
+        (authData.user?.id ? await fetchProfileByIdFromSupabase(authData.user.id) : null) ||
+        (await fetchProfileByEmailFromSupabase(cleanEmail));
+      if (!profile || profile.role !== 'admin') {
+        throw new Error('هذا الحساب لا يملك صلاحية الإدارة (role = admin) في جدول profiles.');
+      }
+      onAuthenticated(authData.session?.access_token || 'supabase_session', profile);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر دخول الإدارة.');
@@ -248,13 +334,13 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
 
               <div className="pt-4 border-t border-[#E5DED1]">
                 <p className="text-xs font-medium text-[#77766C] mb-3">
-                  تجربة فورية لحسابات المنصة (تفاعل مباشر مع قاعدة البيانات):
+                  تجربة فورية لحسابات المنصة (تفاعل مباشر مع قاعدة بيانات Supabase):
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
                     disabled={loading}
-                    onClick={() => handleDemoLogin('job_seeker')}
+                    onClick={() => void handleDemoLogin('job_seeker')}
                     className="min-h-[44px] px-3 py-2 rounded-xl border border-[#E5DED1] bg-[#F7F4ED] hover:border-[#79543B] hover:bg-[#EEE8DC] text-xs font-medium text-[#252D27] flex items-center justify-center gap-1.5 transition-colors"
                   >
                     <UserCheck className="w-4 h-4 text-[#79543B]" />
@@ -263,7 +349,7 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
                   <button
                     type="button"
                     disabled={loading}
-                    onClick={() => handleDemoLogin('expert')}
+                    onClick={() => void handleDemoLogin('expert')}
                     className="min-h-[44px] px-3 py-2 rounded-xl border border-[#E5DED1] bg-[#F7F4ED] hover:border-[#79543B] hover:bg-[#EEE8DC] text-xs font-medium text-[#252D27] flex items-center justify-center gap-1.5 transition-colors"
                   >
                     <CheckCircle2 className="w-4 h-4 text-[#B69A68]" />
@@ -272,7 +358,7 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
                   <button
                     type="button"
                     disabled={loading}
-                    onClick={() => handleDemoLogin('employer')}
+                    onClick={() => void handleDemoLogin('employer')}
                     className="min-h-[44px] px-3 py-2 rounded-xl border border-[#E5DED1] bg-[#F7F4ED] hover:border-[#79543B] hover:bg-[#EEE8DC] text-xs font-medium text-[#252D27] flex items-center justify-center gap-1.5 transition-colors"
                   >
                     <Building2 className="w-4 h-4 text-[#173D32]" />
@@ -455,30 +541,32 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
               <div className="p-4 rounded-xl bg-[#EEE8DC] border border-[#E5DED1] flex items-start gap-3">
                 <ShieldCheck className="w-5 h-5 text-[#B69A68] shrink-0 mt-0.5" />
                 <div className="text-xs text-[#252D27] leading-relaxed">
-                  {adminStatus?.mode === 'unclaimed' ? (
-                    <span>
-                      <strong className="text-[#102C25] block mb-0.5">إعداد كلمة مرور الإدارة لأول مرة</strong>
-                      لم يتم تعيين رمز الإدارة في البيئة بعد. قم بتعيين كلمة مرور خاصة بالإدارة الآن لتأمين لوحة التحكم.
-                    </span>
-                  ) : (
-                    <span>
-                      <strong className="text-[#102C25] block mb-0.5">دخول إدارة منصة درب</strong>
-                      أدخل كلمة مرور الإدارة للوصول إلى إدارة المستخدمين والوظائف وطلبات التوثيق.
-                    </span>
-                  )}
+                  <span>
+                    <strong className="text-[#102C25] block mb-0.5">دخول إدارة منصة درب عبر Supabase</strong>
+                    أدخل البريد الإلكتروني وكلمة المرور لحساب الإدارة المعتمد في جدول profiles.
+                  </span>
                 </div>
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-[#252D27] mb-1.5">
-                  {adminStatus?.mode === 'unclaimed' ? 'كلمة مرور الإدارة الجديدة (8 أحرف على الأقل)' : 'كلمة مرور الإدارة'}
-                </label>
+                <label className="block text-sm font-medium text-[#252D27] mb-1.5">بريد حساب الإدارة</label>
+                <input
+                  type="email"
+                  required
+                  value={adminEmail}
+                  onChange={(e) => setAdminEmail(e.target.value)}
+                  placeholder="admin@darb.iq"
+                  className="w-full h-11 px-3.5 rounded-xl border border-[#E5DED1] bg-[#EEE8DC]/45 focus:bg-white text-sm focus:outline-none focus:border-[#173D32]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-[#252D27] mb-1.5">كلمة مرور الإدارة</label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-[#79543B] absolute right-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="password"
                     required
-                    minLength={adminStatus?.mode === 'unclaimed' ? 8 : 1}
                     value={adminPassword}
                     onChange={(e) => setAdminPassword(e.target.value)}
                     placeholder="••••••••"
@@ -487,31 +575,12 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
                 </div>
               </div>
 
-              {adminStatus?.mode === 'unclaimed' && (
-                <div>
-                  <label className="block text-sm font-medium text-[#252D27] mb-1.5">تأكيد كلمة مرور الإدارة</label>
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={adminConfirm}
-                    onChange={(e) => setAdminConfirm(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#E5DED1] bg-[#EEE8DC]/45 focus:bg-white text-sm focus:outline-none focus:border-[#173D32]"
-                  />
-                </div>
-              )}
-
               <button
                 type="submit"
-                disabled={loading || !adminStatus}
+                disabled={loading}
                 className="w-full h-12 rounded-xl bg-[#102C25] hover:bg-[#173D32] text-white font-semibold text-sm transition-colors disabled:opacity-60"
               >
-                {loading
-                  ? 'جاري التحقق...'
-                  : adminStatus?.mode === 'unclaimed'
-                    ? 'حفظ كلمة المرور ودخول الإدارة'
-                    : 'دخول لوحة الإدارة'}
+                {loading ? 'جاري التحقق...' : 'دخول لوحة الإدارة'}
               </button>
             </form>
           )}

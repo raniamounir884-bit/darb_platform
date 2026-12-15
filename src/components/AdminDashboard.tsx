@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, ShieldAlert, ShieldCheck, Trash2, Users, XCircle } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { AlertCircle, CheckCircle2, ShieldAlert, ShieldCheck, Trash2, Users, XCircle } from 'lucide-react';
 import { formatRelativeTimeAr, formatSalaryRangeIQD, ROLE_LABELS } from '../lib/format';
+import {
+  deleteJobInSupabase,
+  fetchAllProfilesFromSupabase,
+  fetchBookingsFromSupabase,
+  fetchLiveJobsFromSupabase,
+  getSupabaseConfigError,
+  updateJobStatusInSupabase,
+  updateProfileAdminFieldsInSupabase,
+} from '../lib/supabase';
 import type { AdminOverview } from '../types';
 
 export function AdminDashboard() {
@@ -9,62 +17,138 @@ export function AdminDashboard() {
   const [data, setData] = useState<AdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [roleFilter, setRoleFilter] = useState('all');
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const loadOverview = useCallback(async () => {
+    const configErr = getSupabaseConfigError();
+    if (configErr) {
+      setFeedback({ type: 'err', text: configErr });
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     try {
-      const res = await apiFetch<AdminOverview>('/api/admin/overview');
-      setData(res);
-    } catch {
+      const [users, jobs, bookingsRes] = await Promise.all([
+        fetchAllProfilesFromSupabase(),
+        fetchLiveJobsFromSupabase(true),
+        fetchBookingsFromSupabase(),
+      ]);
+
+      const verifications = users.filter((u) => u.verification_status === 'pending');
+      const applicationsCount = bookingsRes.allRows.filter(
+        (r) => String(r.booking_type ?? '').trim().toLowerCase() === 'job_application'
+      ).length;
+
+      setData({
+        stats: {
+          total_users: users.length,
+          job_seekers: users.filter((u) => u.role === 'job_seeker').length,
+          experts: users.filter((u) => u.role === 'expert').length,
+          employers: users.filter((u) => u.role === 'employer').length,
+          active_jobs: jobs.filter((j) => j.status === 'active').length,
+          pending_jobs: jobs.filter((j) => j.status === 'pending').length,
+          applications: applicationsCount,
+          consultations: bookingsRes.bookings.length,
+          pending_verifications: verifications.length,
+        },
+        users,
+        jobs,
+        verifications,
+      });
+    } catch (err) {
       setData(null);
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر قراءة بيانات الإدارة من Supabase.',
+      });
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadOverview();
+    void loadOverview();
   }, [loadOverview]);
 
   async function handleVerification(userId: string, decision: 'approved' | 'rejected') {
-    await apiFetch(`/api/admin/verifications/${userId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ decision }),
-    });
-    setFeedback(decision === 'approved' ? 'تم توثيق الحساب بنجاح.' : 'تم رفض طلب التوثيق وإخطار المستخدم.');
-    await loadOverview();
+    try {
+      await updateProfileAdminFieldsInSupabase(userId, {
+        verified: decision === 'approved',
+        verification_status: decision,
+      });
+      setFeedback({
+        type: 'ok',
+        text: decision === 'approved' ? 'تم توثيق الحساب في Supabase بنجاح.' : 'تم رفض طلب التوثيق.',
+      });
+      await loadOverview();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر تحديث التوثيق في Supabase.',
+      });
+    }
   }
 
   async function handleToggleSuspend(userId: string, suspend: boolean) {
-    await apiFetch(`/api/admin/users/${userId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ is_suspended: suspend }),
-    });
-    setFeedback(suspend ? 'تم تعليق الحساب.' : 'تم إعادة تفعيل الحساب.');
-    await loadOverview();
+    try {
+      await updateProfileAdminFieldsInSupabase(userId, { is_suspended: suspend });
+      setFeedback({ type: 'ok', text: suspend ? 'تم تعليق الحساب.' : 'تم إعادة تفعيل الحساب.' });
+      await loadOverview();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الحساب في Supabase.',
+      });
+    }
   }
 
   async function handleJobStatus(jobId: string, status: 'active' | 'closed') {
-    await apiFetch(`/api/admin/jobs/${jobId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    });
-    setFeedback(status === 'active' ? 'تمت الموافقة على نشر الوظيفة.' : 'تم إغلاق الوظيفة.');
-    await loadOverview();
+    try {
+      await updateJobStatusInSupabase(jobId, status);
+      setFeedback({
+        type: 'ok',
+        text: status === 'active' ? 'تمت الموافقة على نشر الوظيفة.' : 'تم إغلاق الوظيفة.',
+      });
+      await loadOverview();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الوظيفة في Supabase.',
+      });
+    }
   }
 
   async function handleDeleteJob(jobId: string) {
-    await apiFetch(`/api/admin/jobs/${jobId}`, { method: 'DELETE' });
-    setFeedback('تم حذف الإعلان الوظيفي.');
-    await loadOverview();
+    try {
+      await deleteJobInSupabase(jobId);
+      setFeedback({ type: 'ok', text: 'تم حذف الإعلان الوظيفي من Supabase.' });
+      await loadOverview();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر حذف الوظيفة من Supabase.',
+      });
+    }
   }
 
-  if (loading || !data) {
+  if (loading) {
     return (
       <div className="space-y-4">
         <div className="h-24 rounded-2xl bg-[#EEE8DC]/60 border border-[#E5DED1] animate-pulse" />
         <div className="h-64 rounded-2xl bg-[#EEE8DC]/60 border border-[#E5DED1] animate-pulse" />
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="p-4 rounded-2xl bg-[#79543B]/10 border border-[#79543B]/35 text-[#4B3428] text-sm flex items-start gap-2.5">
+        <AlertCircle className="w-5 h-5 text-[#79543B] shrink-0 mt-0.5" />
+        <div>
+          <p className="font-bold">تعذر تحميل لوحة الإدارة من Supabase</p>
+          {feedback && <p className="text-xs mt-1">{feedback.text}</p>}
+        </div>
       </div>
     );
   }
@@ -79,7 +163,6 @@ export function AdminDashboard() {
         <p className="text-sm text-[#77766C] mt-1">إدارة المستخدمين، مراجعة الوظائف، والبت في طلبات التوثيق</p>
       </div>
 
-      {/* Platform KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {[
           { label: 'إجمالي المستخدمين', value: data.stats.total_users, accent: 'text-[#102C25]' },
@@ -94,7 +177,6 @@ export function AdminDashboard() {
         ))}
       </div>
 
-      {/* Tabs */}
       <div className="inline-flex items-center gap-1 p-1 bg-[#EEE8DC] border border-[#E5DED1] rounded-xl overflow-x-auto max-w-full">
         <button
           type="button"
@@ -126,8 +208,14 @@ export function AdminDashboard() {
       </div>
 
       {feedback && (
-        <div className="p-3.5 rounded-xl bg-[#173D32]/10 border border-[#173D32]/25 text-[#173D32] text-sm">
-          {feedback}
+        <div
+          className={`p-3.5 rounded-xl text-sm border ${
+            feedback.type === 'ok'
+              ? 'bg-[#173D32]/10 border-[#173D32]/25 text-[#173D32]'
+              : 'bg-[#79543B]/10 border-[#79543B]/30 text-[#4B3428]'
+          }`}
+        >
+          {feedback.text}
         </div>
       )}
 
@@ -166,7 +254,7 @@ export function AdminDashboard() {
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => handleVerification(u.id, 'approved')}
+                    onClick={() => void handleVerification(u.id, 'approved')}
                     className="min-h-[42px] px-4 rounded-xl bg-[#173D32] hover:bg-[#102C25] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
                   >
                     <CheckCircle2 className="w-4 h-4 text-[#B69A68]" />
@@ -174,7 +262,7 @@ export function AdminDashboard() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleVerification(u.id, 'rejected')}
+                    onClick={() => void handleVerification(u.id, 'rejected')}
                     className="min-h-[42px] px-4 rounded-xl border border-[#79543B]/35 hover:bg-[#79543B]/10 text-[#4B3428] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
                   >
                     <XCircle className="w-4 h-4 text-[#79543B]" />
@@ -221,7 +309,7 @@ export function AdminDashboard() {
                 {job.status !== 'active' && (
                   <button
                     type="button"
-                    onClick={() => handleJobStatus(job.id, 'active')}
+                    onClick={() => void handleJobStatus(job.id, 'active')}
                     className="min-h-[38px] px-3 rounded-xl bg-[#173D32] hover:bg-[#102C25] text-white text-xs font-semibold transition-colors"
                   >
                     نشر
@@ -231,7 +319,7 @@ export function AdminDashboard() {
                 {job.status === 'active' && (
                   <button
                     type="button"
-                    onClick={() => handleJobStatus(job.id, 'closed')}
+                    onClick={() => void handleJobStatus(job.id, 'closed')}
                     className="min-h-[38px] px-3 rounded-xl border border-[#E5DED1] bg-white hover:border-[#79543B] text-xs font-semibold text-[#4B3428] transition-colors"
                   >
                     إغلاق
@@ -240,7 +328,7 @@ export function AdminDashboard() {
 
                 <button
                   type="button"
-                  onClick={() => handleDeleteJob(job.id)}
+                  onClick={() => void handleDeleteJob(job.id)}
                   className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-[#79543B]/35 text-[#79543B] hover:bg-[#79543B]/10 transition-colors"
                   aria-label="حذف الوظيفة"
                 >
@@ -303,7 +391,7 @@ export function AdminDashboard() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => handleToggleSuspend(u.id, !u.is_suspended)}
+                    onClick={() => void handleToggleSuspend(u.id, !u.is_suspended)}
                     className={`min-h-[38px] px-3.5 rounded-xl border text-xs font-semibold transition-colors ${
                       u.is_suspended
                         ? 'border-[#173D32]/30 text-[#173D32] hover:bg-[#173D32]/10'

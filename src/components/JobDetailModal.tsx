@@ -1,15 +1,14 @@
 import { useState } from 'react';
 import { Bookmark, CheckCircle2, FileText, MapPin, MessageSquare, Send, ShieldCheck, Upload, X } from 'lucide-react';
-import { apiFetch } from '../lib/api';
 import { formatRelativeTimeAr, formatSalaryRangeIQD } from '../lib/format';
 import type { PartnerSummary } from '../lib/messaging';
+import { createBookingInSupabase, upsertProfileInSupabase } from '../lib/supabase';
 import type { JobListing, UserProfile } from '../types';
 
 interface JobDetailPanelProps {
   job: JobListing;
   currentUser: UserProfile | null;
   isModal?: boolean;
-  showcaseMode?: boolean;
   onClose?: () => void;
   onRequireAuth: () => void;
   onToggleSave: (jobId: string) => Promise<void>;
@@ -22,9 +21,7 @@ export function JobDetailPanel({
   job,
   currentUser,
   isModal = false,
-  showcaseMode = false,
   onClose,
-  onRequireAuth,
   onToggleSave,
   onApplied,
   onMessageEmployer,
@@ -48,35 +45,24 @@ export function JobDetailPanel({
     setUploadingCv(true);
     setFeedback(null);
     try {
-      const dataBase64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('تعذر قراءة الملف.'));
-        reader.readAsDataURL(file);
-      });
-      if (showcaseMode) {
-        setAttachedFileId(`demo_cv_${Date.now()}`);
-        setAttachedFilename(file.name);
-        setFeedback({ type: 'ok', text: `تم إرفاق السيرة الذاتية: ${file.name}` });
-        return;
-      }
-      const res = await apiFetch<{ file_id: string; filename: string }>('/api/files/upload', {
-        method: 'POST',
-        body: JSON.stringify({
-          filename: file.name,
-          mimeType: file.type || 'application/pdf',
-          dataBase64,
-          purpose: 'cv',
-        }),
-      });
-      setAttachedFileId(res.file_id);
-      setAttachedFilename(res.filename);
+      const fileId = `supa_cv_${Date.now()}`;
+      setAttachedFileId(fileId);
+      setAttachedFilename(file.name);
       if (currentUser) {
-        onUserUpdated({ ...currentUser, cv_file_id: res.file_id, cv_filename: res.filename });
+        const updated = await upsertProfileInSupabase({
+          id: currentUser.id,
+          full_name: currentUser.name,
+          email: currentUser.email,
+          role: currentUser.role,
+          specialty: currentUser.specialty,
+          cv_file_id: fileId,
+          cv_filename: file.name,
+        });
+        onUserUpdated({ ...currentUser, ...updated, cv_file_id: fileId, cv_filename: file.name });
       }
-      setFeedback({ type: 'ok', text: `تم رفع السيرة الذاتية: ${res.filename}` });
+      setFeedback({ type: 'ok', text: `تم إرفاق السيرة الذاتية: ${file.name}` });
     } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'فشل رفع الملف.' });
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'فشل حفظ بيانات السيرة الذاتية.' });
     } finally {
       setUploadingCv(false);
     }
@@ -87,28 +73,25 @@ export function JobDetailPanel({
     setSubmitting(true);
     setFeedback(null);
     try {
-      if (!showcaseMode) {
-        await apiFetch(`/api/jobs/${job.id}/apply`, {
-          method: 'POST',
-          body: JSON.stringify({
-            cover_note: coverNote,
-            cv_file_id: attachedFileId || currentUser?.cv_file_id || '',
-            cv_filename: attachedFilename || currentUser?.cv_filename || '',
-          }),
-        });
-      }
+      await createBookingInSupabase({
+        user_name: currentUser?.name || 'زائر منصة درب',
+        target_title: job.title,
+        booking_type: 'job_application',
+        status: 'pending',
+        expert_id: job.id,
+        expert_name: job.company_name,
+        seeker_id: currentUser?.id,
+        notes: coverNote || `سيرة ذاتية: ${attachedFilename || currentUser?.cv_filename || 'ملف درب'}`,
+      });
       onApplied(job.id);
       setShowApplyForm(false);
       setCoverNote('');
-      setFeedback({ type: 'ok', text: 'تم إرسال طلب التوظيف بنجاح إلى صاحب العمل.' });
+      setFeedback({ type: 'ok', text: 'تم إرسال طلب التوظيف وحفظه في Supabase بنجاح.' });
     } catch (err) {
-      if (showcaseMode) {
-        onApplied(job.id);
-        setShowApplyForm(false);
-        setFeedback({ type: 'ok', text: 'تم إرسال طلب التوظيف بنجاح إلى صاحب العمل.' });
-      } else {
-        setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'تعذر إرسال الطلب.' });
-      }
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر إرسال طلب التوظيف إلى Supabase.',
+      });
     } finally {
       setSubmitting(false);
     }
@@ -244,7 +227,7 @@ export function JobDetailPanel({
                 </div>
                 <label className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#EEE8DC] hover:bg-[#D8C3A5]/50 text-xs font-semibold text-[#4B3428] cursor-pointer inline-flex items-center gap-1.5 shrink-0 transition-colors">
                   <Upload className="w-3.5 h-3.5" />
-                  <span>{uploadingCv ? 'جاري الرفع...' : 'رفع ملف جديد'}</span>
+                  <span>{uploadingCv ? 'جاري الحفظ...' : 'اختيار ملف'}</span>
                   <input
                     type="file"
                     accept=".pdf,.doc,.docx,.txt,.png,.jpg"
@@ -253,6 +236,9 @@ export function JobDetailPanel({
                   />
                 </label>
               </div>
+              {attachedFileId && (
+                <p className="text-[11px] text-[#173D32] mt-1">معرف الملف المرفق: {attachedFileId}</p>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -286,19 +272,7 @@ export function JobDetailPanel({
         ) : (
           <button
             type="button"
-            onClick={() => {
-              if (!showcaseMode) {
-                if (!currentUser) {
-                  onRequireAuth();
-                  return;
-                }
-                if (currentUser.role !== 'job_seeker') {
-                  setFeedback({ type: 'err', text: 'التقديم متاح لحسابات الباحثين عن عمل فقط.' });
-                  return;
-                }
-              }
-              setShowApplyForm(true);
-            }}
+            onClick={() => setShowApplyForm(true)}
             className="flex-1 h-12 rounded-xl bg-[#173D32] hover:bg-[#102C25] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
           >
             <span>تقديم الآن</span>
@@ -307,13 +281,7 @@ export function JobDetailPanel({
 
         <button
           type="button"
-          onClick={() => {
-            if (!showcaseMode && !currentUser) {
-              onRequireAuth();
-              return;
-            }
-            onToggleSave(job.id);
-          }}
+          onClick={() => void onToggleSave(job.id)}
           className={`min-h-[48px] min-w-[48px] px-3.5 rounded-xl border flex items-center justify-center gap-1.5 text-sm font-medium transition-colors ${
             job.is_saved
               ? 'border-[#79543B] bg-[#EEE8DC] text-[#79543B]'

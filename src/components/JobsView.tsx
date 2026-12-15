@@ -1,15 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bookmark, Briefcase, CheckCircle2, MapPin, Search, ShieldCheck, SlidersHorizontal } from 'lucide-react';
-import { apiFetch } from '../lib/api';
-import { DEMO_JOBS, filterDemoJobs } from '../lib/demoData';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  Bookmark,
+  Briefcase,
+  CheckCircle2,
+  MapPin,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+} from 'lucide-react';
+import { filterJobsList } from '../lib/filters';
 import {
   APPLICATION_STATUS_LABELS,
   formatRelativeTimeAr,
   formatSalaryRangeIQD,
 } from '../lib/format';
 import {
+  fetchJobApplicationsFromSupabase,
   fetchLiveJobsFromSupabase,
-  isSupabaseConfigured,
+  getSupabaseConfigError,
   subscribeToSupabaseTable,
 } from '../lib/supabase';
 import {
@@ -46,27 +55,20 @@ export function JobsView({
   const [minSalary, setMinSalary] = useState('0');
   const [showFilters, setShowFilters] = useState(false);
 
-  const [sourceJobs, setSourceJobs] = useState<JobListing[]>(() => DEMO_JOBS);
-  const [jobs, setJobs] = useState<JobListing[]>(() => DEMO_JOBS);
+  const [sourceJobs, setSourceJobs] = useState<JobListing[]>([]);
+  const [jobs, setJobs] = useState<JobListing[]>([]);
   const [applications, setApplications] = useState<JobApplication[]>([]);
-  const [loading, setLoading] = useState(() => isSupabaseConfigured);
-  const [selectedJob, setSelectedJob] = useState<JobListing | null>(() => {
-    if (initialJobId) {
-      return DEMO_JOBS.find((j) => j.id === initialJobId) || DEMO_JOBS[0] || null;
-    }
-    return DEMO_JOBS[0] || null;
-  });
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [selectedJob, setSelectedJob] = useState<JobListing | null>(null);
   const [mobileModalOpen, setMobileModalOpen] = useState(false);
 
-  const [backendOnline, setBackendOnline] = useState(() => !isSupabaseConfigured);
-  const [usingDemoJobs, setUsingDemoJobs] = useState(false);
-  const [localSavedIds, setLocalSavedIds] = useState<Set<string>>(() => new Set());
-  const [localAppliedIds, setLocalAppliedIds] = useState<Set<string>>(() => new Set());
-  const hasLiveJobsRef = useRef<boolean | null>(null);
+  const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set());
+  const [appliedIds, setAppliedIds] = useState<Set<string>>(() => new Set());
 
   const applyClientFilters = useCallback(
     (baseList: JobListing[], savedSet: Set<string>, appliedSet: Set<string>) =>
-      filterDemoJobs(baseList, {
+      filterJobsList(baseList, {
         q: query,
         governorate,
         workType,
@@ -96,36 +98,61 @@ export function JobsView({
     [initialJobId]
   );
 
-  // Live Supabase fetch (used whenever VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY are configured)
   const fetchSupabaseJobs = useCallback(async () => {
-    if (!isSupabaseConfigured) return;
+    const configErr = getSupabaseConfigError();
+    if (configErr) {
+      setErrorMsg(configErr);
+      setSourceJobs([]);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
+    setErrorMsg(null);
     try {
       const liveJobs = await fetchLiveJobsFromSupabase();
-      setBackendOnline(false);
-      setUsingDemoJobs(false);
       setSourceJobs(liveJobs);
-    } catch {
-      // Automatic backup when Supabase request fails
-      setBackendOnline(false);
-      setUsingDemoJobs(true);
-      setSourceJobs(DEMO_JOBS);
+    } catch (err) {
+      setSourceJobs([]);
+      setErrorMsg(err instanceof Error ? err.message : 'تعذر تحميل الوظائف من Supabase.');
     } finally {
       setLoading(false);
     }
   }, []);
 
-  // Re-filter live Supabase or demo backup jobs immediately whenever filters or sourceJobs change
+  const fetchApplications = useCallback(async () => {
+    const configErr = getSupabaseConfigError();
+    if (configErr) {
+      setErrorMsg(configErr);
+      setApplications([]);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const apps = await fetchJobApplicationsFromSupabase(currentUser?.name || 'زائر منصة درب');
+      setApplications(apps);
+    } catch (err) {
+      setApplications([]);
+      setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة طلبات التوظيف من Supabase.');
+    } finally {
+      setLoading(false);
+    }
+  }, [currentUser?.name]);
+
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
-    const filtered = applyClientFilters(sourceJobs, localSavedIds, localAppliedIds);
+    const filtered = applyClientFilters(sourceJobs, savedIds, appliedIds);
     setJobs(filtered);
     syncSelectedJob(filtered);
-  }, [sourceJobs, applyClientFilters, localSavedIds, localAppliedIds, syncSelectedJob]);
+  }, [sourceJobs, applyClientFilters, savedIds, appliedIds, syncSelectedJob]);
 
-  // Subscribe to live Supabase changes & window focus when Supabase is configured
   useEffect(() => {
-    if (!isSupabaseConfigured || subTab === 'applications') return;
+    if (subTab === 'applications') {
+      void fetchApplications();
+      return;
+    }
     void fetchSupabaseJobs();
     const unsubscribe = subscribeToSupabaseTable('jobs', () => {
       void fetchSupabaseJobs();
@@ -138,117 +165,7 @@ export function JobsView({
       unsubscribe();
       window.removeEventListener('focus', onFocus);
     };
-  }, [subTab, fetchSupabaseJobs]);
-
-  // Fallback Express API fetch when Supabase env vars are not configured
-  const fetchApiJobs = useCallback(async () => {
-    if (isSupabaseConfigured) return;
-    setLoading(true);
-    const hasFilters = Boolean(
-      query.trim() ||
-        governorate !== 'الكل' ||
-        workType !== 'الكل' ||
-        category !== 'الكل' ||
-        Number(minSalary) > 0 ||
-        subTab === 'saved'
-    );
-
-    try {
-      const params = new URLSearchParams();
-      if (query.trim()) params.set('q', query.trim());
-      if (governorate !== 'الكل') params.set('governorate', governorate);
-      if (workType !== 'الكل') params.set('work_type', workType);
-      if (category !== 'الكل') params.set('category', category);
-      if (Number(minSalary) > 0) params.set('min_salary', minSalary);
-      if (subTab === 'saved') params.set('saved_only', 'true');
-
-      const data = await apiFetch<{ jobs: JobListing[] }>(`/api/jobs?${params.toString()}`);
-      setBackendOnline(true);
-
-      if (data.jobs.length > 0) {
-        hasLiveJobsRef.current = true;
-        setUsingDemoJobs(false);
-        setJobs(data.jobs);
-        syncSelectedJob(data.jobs);
-      } else if (!hasFilters) {
-        hasLiveJobsRef.current = false;
-        setUsingDemoJobs(true);
-        const fallback = applyClientFilters(DEMO_JOBS, localSavedIds, localAppliedIds);
-        setJobs(fallback);
-        syncSelectedJob(fallback);
-      } else {
-        if (hasLiveJobsRef.current === null) {
-          try {
-            const unfiltered = await apiFetch<{ jobs: JobListing[] }>('/api/jobs');
-            hasLiveJobsRef.current = unfiltered.jobs.length > 0;
-          } catch {
-            hasLiveJobsRef.current = false;
-          }
-        }
-        if (hasLiveJobsRef.current === false) {
-          setUsingDemoJobs(true);
-          const fallback = applyClientFilters(DEMO_JOBS, localSavedIds, localAppliedIds);
-          setJobs(fallback);
-          syncSelectedJob(fallback);
-        } else {
-          setUsingDemoJobs(false);
-          setJobs([]);
-          syncSelectedJob([]);
-        }
-      }
-    } catch {
-      setBackendOnline(false);
-      setUsingDemoJobs(true);
-      const fallback = applyClientFilters(DEMO_JOBS, localSavedIds, localAppliedIds);
-      setJobs(fallback);
-      syncSelectedJob(fallback);
-    } finally {
-      setLoading(false);
-    }
-  }, [query, governorate, workType, category, minSalary, subTab, applyClientFilters, localSavedIds, localAppliedIds, syncSelectedJob]);
-
-  const fetchApplications = useCallback(async () => {
-    if (!currentUser || !backendOnline || usingDemoJobs || isSupabaseConfigured) {
-      const pool = isSupabaseConfigured ? sourceJobs : DEMO_JOBS;
-      const localApps: JobApplication[] = pool
-        .filter((j) => localAppliedIds.has(j.id))
-        .map((j) => ({
-          id: `demo_app_${j.id}`,
-          job_id: j.id,
-          job_title: j.title,
-          company_name: j.company_name,
-          governorate: j.governorate,
-          salary_min_iqd: j.salary_min_iqd,
-          salary_max_iqd: j.salary_max_iqd,
-          applicant_id: currentUser?.id || 'demo_user',
-          cover_note: '',
-          cv_file_id: '',
-          cv_filename: '',
-          status: 'pending',
-          created_at: new Date().toISOString(),
-        }));
-      setApplications(localApps);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    try {
-      const data = await apiFetch<{ applications: JobApplication[] }>('/api/applications/mine');
-      setApplications(data.applications);
-    } catch {
-      setApplications([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [currentUser, backendOnline, usingDemoJobs, localAppliedIds, sourceJobs]);
-
-  useEffect(() => {
-    if (subTab === 'applications') {
-      void fetchApplications();
-    } else if (!isSupabaseConfigured) {
-      void fetchApiJobs();
-    }
-  }, [subTab, fetchApiJobs, fetchApplications]);
+  }, [subTab, fetchSupabaseJobs, fetchApplications]);
 
   useEffect(() => {
     if (initialJobId) {
@@ -256,8 +173,8 @@ export function JobsView({
     }
   }, [initialJobId]);
 
-  function toggleLocalSave(jobId: string) {
-    setLocalSavedIds((prev) => {
+  async function handleToggleSave(jobId: string) {
+    setSavedIds((prev) => {
       const next = new Set(prev);
       const nowSaved = !next.has(jobId);
       if (nowSaved) next.add(jobId);
@@ -273,30 +190,8 @@ export function JobsView({
     });
   }
 
-  async function handleToggleSave(jobId: string) {
-    if (isSupabaseConfigured || usingDemoJobs || !backendOnline) {
-      toggleLocalSave(jobId);
-      return;
-    }
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    try {
-      const res = await apiFetch<{ saved: boolean }>(`/api/jobs/${jobId}/save`, { method: 'POST' });
-      setJobs((prev) =>
-        prev
-          .map((j) => (j.id === jobId ? { ...j, is_saved: res.saved } : j))
-          .filter((j) => (subTab === 'saved' ? j.is_saved : true))
-      );
-      setSelectedJob((prev) => (prev && prev.id === jobId ? { ...prev, is_saved: res.saved } : prev));
-    } catch {
-      toggleLocalSave(jobId);
-    }
-  }
-
   function handleApplied(jobId: string) {
-    setLocalAppliedIds((prev) => new Set(prev).add(jobId));
+    setAppliedIds((prev) => new Set(prev).add(jobId));
     setJobs((prev) =>
       prev.map((j) =>
         j.id === jobId ? { ...j, has_applied: true, applicants_count: (j.applicants_count || 0) + 1 } : j
@@ -308,8 +203,6 @@ export function JobsView({
         : prev
     );
   }
-
-  const showcaseMode = isSupabaseConfigured || usingDemoJobs || !backendOnline || !currentUser;
 
   return (
     <div className="space-y-6">
@@ -334,13 +227,7 @@ export function JobsView({
           </button>
           <button
             type="button"
-            onClick={() => {
-              if (!currentUser && backendOnline && !usingDemoJobs) {
-                onRequireAuth();
-                return;
-              }
-              setSubTab('saved');
-            }}
+            onClick={() => setSubTab('saved')}
             className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
               subTab === 'saved' ? 'bg-[#173D32] text-white shadow-sm' : 'text-[#4B3428] hover:text-[#102C25]'
             }`}
@@ -349,13 +236,7 @@ export function JobsView({
           </button>
           <button
             type="button"
-            onClick={() => {
-              if (!currentUser && backendOnline && !usingDemoJobs) {
-                onRequireAuth();
-                return;
-              }
-              setSubTab('applications');
-            }}
+            onClick={() => setSubTab('applications')}
             className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
               subTab === 'applications' ? 'bg-[#173D32] text-white shadow-sm' : 'text-[#4B3428] hover:text-[#102C25]'
             }`}
@@ -364,6 +245,28 @@ export function JobsView({
           </button>
         </div>
       </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="p-4 rounded-2xl bg-[#79543B]/10 border border-[#79543B]/35 text-[#4B3428] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 text-[#79543B] shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">فشل تحميل البيانات من Supabase</p>
+              <p className="text-xs mt-0.5">{errorMsg}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void (subTab === 'applications' ? fetchApplications() : fetchSupabaseJobs())}
+            className="min-h-[38px] px-4 rounded-xl bg-[#79543B] hover:bg-[#4B3428] text-white text-xs font-semibold shrink-0 self-start sm:self-center transition-colors"
+          >
+            إعادة المحاولة
+          </button>
+        </div>
+      )}
 
       {subTab !== 'applications' ? (
         <>
@@ -482,7 +385,7 @@ export function JobsView({
               <p className="text-sm text-[#77766C]">
                 {subTab === 'saved'
                   ? 'احفظ الوظائف التي تهمك للعودة إليها والتقديم لاحقاً.'
-                  : 'جرّب تغيير المحافظة أو إزالة بعض فلاتر البحث.'}
+                  : 'تأكد من وجود وظائف منشورة في جدول jobs داخل Supabase أو جرّب تعديل الفلاتر.'}
               </p>
               <button
                 type="button"
@@ -534,7 +437,7 @@ export function JobsView({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleToggleSave(job.id);
+                            void handleToggleSave(job.id);
                           }}
                           className={`min-h-[44px] min-w-[44px] -mt-1 -ml-1 flex items-center justify-center rounded-xl transition-colors ${
                             job.is_saved
@@ -547,7 +450,6 @@ export function JobsView({
                         </button>
                       </div>
 
-                      {/* Zero-pill clean unboxed metadata */}
                       <div className="flex flex-wrap items-center gap-2 text-xs text-[#77766C] mt-2.5">
                         <span className="inline-flex items-center gap-1">
                           <MapPin className="w-3.5 h-3.5 text-[#79543B]" />
@@ -585,7 +487,6 @@ export function JobsView({
                   <JobDetailPanel
                     job={selectedJob}
                     currentUser={currentUser}
-                    showcaseMode={showcaseMode}
                     onRequireAuth={onRequireAuth}
                     onToggleSave={handleToggleSave}
                     onApplied={handleApplied}
@@ -604,7 +505,6 @@ export function JobsView({
                 job={selectedJob}
                 currentUser={currentUser}
                 isModal
-                showcaseMode={showcaseMode}
                 onClose={() => setMobileModalOpen(false)}
                 onRequireAuth={onRequireAuth}
                 onToggleSave={handleToggleSave}

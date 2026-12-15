@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
+  AlertCircle,
   Calendar,
   CheckCircle2,
   Clock,
@@ -12,13 +13,15 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
-import { DEMO_EXPERTS, filterDemoExperts } from '../lib/demoData';
+import { filterExpertsList } from '../lib/filters';
 import { CONSULTATION_STATUS_LABELS, formatIQD } from '../lib/format';
 import {
+  createBookingInSupabase,
+  fetchBookingsFromSupabase,
   fetchLiveExpertsFromSupabase,
-  isSupabaseConfigured,
+  getSupabaseConfigError,
   subscribeToSupabaseTable,
+  updateBookingStatusInSupabase,
 } from '../lib/supabase';
 import { IRAQI_GOVERNORATES, JOB_CATEGORIES, type Consultation, type UserProfile } from '../types';
 import type { PartnerSummary } from '../lib/messaging';
@@ -31,53 +34,25 @@ interface ExpertsViewProps {
 
 const MAX_FREE_CONSULTATIONS = 4;
 
-export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: ExpertsViewProps) {
+export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
   const [subTab, setSubTab] = useState<'directory' | 'consultations'>('directory');
   const [query, setQuery] = useState('');
   const [governorate, setGovernorate] = useState('الكل');
   const [specialty, setSpecialty] = useState('الكل');
 
-  const [sourceExperts, setSourceExperts] = useState<UserProfile[]>(() => DEMO_EXPERTS);
-  const [experts, setExperts] = useState<UserProfile[]>(() => DEMO_EXPERTS);
+  const [sourceExperts, setSourceExperts] = useState<UserProfile[]>([]);
+  const [experts, setExperts] = useState<UserProfile[]>([]);
   const [consultations, setConsultations] = useState<Consultation[]>([]);
-  const [localConsultations, setLocalConsultations] = useState<Consultation[]>([]);
-  const [loading, setLoading] = useState(() => isSupabaseConfigured);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [backendOnline, setBackendOnline] = useState(() => !isSupabaseConfigured);
-  const [usingDemoExperts, setUsingDemoExperts] = useState(false);
-  const hasLiveExpertsRef = useRef<boolean | null>(null);
+  const activeUserName = currentUser?.name || 'زائر منصة درب';
+  const [freeConsultationsUsed, setFreeConsultationsUsed] = useState<number>(0);
 
-  const freeQuotaKey = `darb_free_consultations_used_${currentUser?.id || 'guest'}`;
-  const [freeConsultationsUsed, setFreeConsultationsUsed] = useState<number>(() => {
-    try {
-      const saved = Number(localStorage.getItem(freeQuotaKey) || '0');
-      return Number.isFinite(saved) && saved >= 0 ? Math.min(MAX_FREE_CONSULTATIONS, saved) : 0;
-    } catch {
-      return 0;
-    }
-  });
-
-  const persistFreeCount = useCallback(
-    (nextCount: number) => {
-      const clamped = Math.max(0, Math.min(MAX_FREE_CONSULTATIONS, nextCount));
-      setFreeConsultationsUsed(clamped);
-      try {
-        localStorage.setItem(freeQuotaKey, String(clamped));
-      } catch {
-        // ignore storage restrictions
-      }
-    },
-    [freeQuotaKey]
-  );
-
-  useEffect(() => {
-    try {
-      const saved = Number(localStorage.getItem(freeQuotaKey) || '0');
-      setFreeConsultationsUsed(Number.isFinite(saved) && saved >= 0 ? Math.min(MAX_FREE_CONSULTATIONS, saved) : 0);
-    } catch {
-      setFreeConsultationsUsed(0);
-    }
-  }, [freeQuotaKey]);
+  const persistFreeCount = useCallback((nextCount: number) => {
+    const clamped = Math.max(0, Math.min(MAX_FREE_CONSULTATIONS, nextCount));
+    setFreeConsultationsUsed(clamped);
+  }, []);
 
   const freeRemaining = Math.max(0, MAX_FREE_CONSULTATIONS - freeConsultationsUsed);
   const hasExhaustedFree = freeRemaining === 0;
@@ -99,141 +74,80 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
     setNotes('');
   }
 
-  // Live Supabase fetch (used whenever VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY are configured)
   const fetchSupabaseExperts = useCallback(async () => {
-    if (!isSupabaseConfigured) return;
+    const configErr = getSupabaseConfigError();
+    if (configErr) {
+      setErrorMsg(configErr);
+      setSourceExperts([]);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
+    setErrorMsg(null);
     try {
       const liveExperts = await fetchLiveExpertsFromSupabase();
-      setBackendOnline(false);
-      setUsingDemoExperts(false);
       setSourceExperts(liveExperts);
-    } catch {
-      // Automatic backup when Supabase request fails
-      setBackendOnline(false);
-      setUsingDemoExperts(true);
-      setSourceExperts(DEMO_EXPERTS);
+    } catch (err) {
+      setSourceExperts([]);
+      setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة الخبراء من Supabase.');
     } finally {
       setLoading(false);
     }
   }, []);
 
-  // Re-filter live Supabase or demo backup experts whenever filters or sourceExperts change
+  const fetchSupabaseBookings = useCallback(async () => {
+    const configErr = getSupabaseConfigError();
+    if (configErr) {
+      setErrorMsg(configErr);
+      setConsultations([]);
+      return;
+    }
+
+    try {
+      const res = await fetchBookingsFromSupabase(activeUserName);
+      setConsultations(res.bookings);
+      persistFreeCount(res.freeUsed);
+    } catch (err) {
+      setConsultations([]);
+      setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة الحجوزات من Supabase.');
+    }
+  }, [activeUserName, persistFreeCount]);
+
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
-    setExperts(filterDemoExperts(sourceExperts, { q: query, governorate, specialty }));
+    setExperts(filterExpertsList(sourceExperts, { q: query, governorate, specialty }));
   }, [sourceExperts, query, governorate, specialty]);
 
-  // Subscribe to live Supabase changes & window focus when Supabase is configured
   useEffect(() => {
-    if (!isSupabaseConfigured || subTab === 'consultations') return;
-    void fetchSupabaseExperts();
-    const unsubscribe = subscribeToSupabaseTable('experts', () => {
+    void fetchSupabaseBookings();
+    const unsubBookings = subscribeToSupabaseTable('bookings', () => {
+      void fetchSupabaseBookings();
+    });
+
+    if (subTab === 'consultations') {
+      setLoading(true);
+      void fetchSupabaseBookings().finally(() => setLoading(false));
+    } else {
+      void fetchSupabaseExperts();
+    }
+
+    const unsubExperts = subscribeToSupabaseTable('experts', () => {
       void fetchSupabaseExperts();
     });
     const onFocus = () => {
-      void fetchSupabaseExperts();
+      void fetchSupabaseBookings();
+      if (subTab !== 'consultations') {
+        void fetchSupabaseExperts();
+      }
     };
     window.addEventListener('focus', onFocus);
+
     return () => {
-      unsubscribe();
+      unsubBookings();
+      unsubExperts();
       window.removeEventListener('focus', onFocus);
     };
-  }, [subTab, fetchSupabaseExperts]);
-
-  // Fallback Express API fetch when Supabase env vars are not configured
-  const fetchApiExperts = useCallback(async () => {
-    if (isSupabaseConfigured) return;
-    setLoading(true);
-    const hasFilters = Boolean(query.trim() || governorate !== 'الكل' || specialty !== 'الكل');
-
-    try {
-      const params = new URLSearchParams();
-      if (query.trim()) params.set('q', query.trim());
-      if (governorate !== 'الكل') params.set('governorate', governorate);
-      if (specialty !== 'الكل') params.set('specialty', specialty);
-      const res = await apiFetch<{ experts: UserProfile[] }>(`/api/experts?${params.toString()}`);
-      setBackendOnline(true);
-
-      if (res.experts.length > 0) {
-        hasLiveExpertsRef.current = true;
-        setUsingDemoExperts(false);
-        setExperts(res.experts);
-      } else if (!hasFilters) {
-        hasLiveExpertsRef.current = false;
-        setUsingDemoExperts(true);
-        setExperts(DEMO_EXPERTS);
-      } else {
-        if (hasLiveExpertsRef.current === null) {
-          try {
-            const unfiltered = await apiFetch<{ experts: UserProfile[] }>('/api/experts');
-            hasLiveExpertsRef.current = unfiltered.experts.length > 0;
-          } catch {
-            hasLiveExpertsRef.current = false;
-          }
-        }
-        if (hasLiveExpertsRef.current === false) {
-          setUsingDemoExperts(true);
-          setExperts(filterDemoExperts(DEMO_EXPERTS, { q: query, governorate, specialty }));
-        } else {
-          setUsingDemoExperts(false);
-          setExperts([]);
-        }
-      }
-    } catch {
-      setBackendOnline(false);
-      setUsingDemoExperts(true);
-      setExperts(filterDemoExperts(DEMO_EXPERTS, { q: query, governorate, specialty }));
-    } finally {
-      setLoading(false);
-    }
-  }, [query, governorate, specialty]);
-
-  const fetchConsultations = useCallback(async () => {
-    if (!currentUser || !backendOnline || usingDemoExperts || isSupabaseConfigured) {
-      setConsultations(localConsultations);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await apiFetch<{
-        consultations: Consultation[];
-        free_consultations_used?: number;
-      }>('/api/consultations');
-      setConsultations(res.consultations);
-      if (typeof res.free_consultations_used === 'number') {
-        persistFreeCount(res.free_consultations_used);
-      }
-    } catch {
-      setConsultations(localConsultations);
-    } finally {
-      setLoading(false);
-    }
-  }, [currentUser, backendOnline, usingDemoExperts, localConsultations, persistFreeCount]);
-
-  useEffect(() => {
-    if (!currentUser || !backendOnline || usingDemoExperts || isSupabaseConfigured) return;
-    apiFetch<{ free_consultations_used?: number }>('/api/consultations')
-      .then((res) => {
-        if (typeof res.free_consultations_used === 'number') {
-          persistFreeCount(res.free_consultations_used);
-        }
-      })
-      .catch(() => {
-        // keep local counter if unavailable
-      });
-  }, [currentUser, backendOnline, usingDemoExperts, persistFreeCount]);
-
-  useEffect(() => {
-    if (subTab === 'consultations') {
-      void fetchConsultations();
-    } else if (!isSupabaseConfigured) {
-      void fetchApiExperts();
-    }
-  }, [subTab, fetchApiExperts, fetchConsultations]);
-
-  const showcaseMode = isSupabaseConfigured || usingDemoExperts || !backendOnline || !currentUser;
+  }, [subTab, fetchSupabaseExperts, fetchSupabaseBookings]);
 
   async function handleBookSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -255,35 +169,35 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
         ? `التسجيل في كورس: ${topic.trim()}`
         : topic.trim();
 
-    const nextUsed = !isCourse && !isPaidConsultation ? Math.min(MAX_FREE_CONSULTATIONS, freeConsultationsUsed + 1) : freeConsultationsUsed;
+    const nextUsed =
+      !isCourse && !isPaidConsultation
+        ? Math.min(MAX_FREE_CONSULTATIONS, freeConsultationsUsed + 1)
+        : freeConsultationsUsed;
     const nextRemaining = Math.max(0, MAX_FREE_CONSULTATIONS - nextUsed);
 
     const successText = isCourse
-      ? `تم إرسال طلب التسجيل في الكورس مع ${bookingExpert.name} بنجاح (رسوم الكورس: ${formatIQD(effectiveFee)}). يمكنك متابعته في تبويب جلساتي وكورساتي.`
+      ? `تم إرسال طلب التسجيل في الكورس مع ${bookingExpert.name} وحفظه في Supabase (رسوم الكورس: ${formatIQD(effectiveFee)}).`
       : isPaidConsultation
-        ? `تم إرسال طلب الاستشارة المدفوعة مع ${bookingExpert.name} بنجاح (${formatIQD(effectiveFee)}). يمكنك متابعتها في تبويب جلساتي وكورساتي.`
+        ? `تم إرسال طلب الاستشارة المدفوعة مع ${bookingExpert.name} وحفظه في Supabase (${formatIQD(effectiveFee)}).`
         : nextRemaining === 0
-          ? `تم حجز الاستشارة المجانية الرابعة والأخيرة مع ${bookingExpert.name} بنجاح (مجاناً). استهلكت رصيدك المجاني (4/4)، وستتطلب الاستشارات القادمة الدفع أو التسجيل في كورس.`
-          : `تم حجز الاستشارة المجانية مع ${bookingExpert.name} بنجاح (مجاناً). المتبقي من رصيدك المجاني: ${nextRemaining} من أصل ${MAX_FREE_CONSULTATIONS} استشارات.`;
+          ? `تم حجز الاستشارة المجانية الرابعة والأخيرة مع ${bookingExpert.name} وحفظها في Supabase. استهلكت رصيدك المجاني (4/4).`
+          : `تم حجز الاستشارة المجانية مع ${bookingExpert.name} وحفظها في Supabase. المتبقي من رصيدك المجاني: ${nextRemaining} من أصل ${MAX_FREE_CONSULTATIONS}.`;
 
-    const createLocalBooking = () => {
-      const newConsult: Consultation = {
-        id: `demo_${apiBookingType}_${Date.now()}`,
-        seeker_id: currentUser?.id || 'demo_user',
+    try {
+      const created = await createBookingInSupabase({
+        user_name: activeUserName,
+        target_title: normalizedTopic || bookingExpert.name,
+        booking_type: apiBookingType,
+        status: 'pending',
         expert_id: bookingExpert.id,
         expert_name: bookingExpert.name,
-        expert_title: bookingExpert.title,
-        expert_avatar: bookingExpert.avatar_url,
-        topic: normalizedTopic,
+        seeker_id: currentUser?.id,
         scheduled_date: date,
         scheduled_time: time,
         notes,
         fee_iqd: effectiveFee,
-        status: 'pending',
-        created_at: new Date().toISOString(),
-      };
-      setLocalConsultations((prev) => [newConsult, ...prev]);
-      setConsultations((prev) => [newConsult, ...prev]);
+      });
+      setConsultations((prev) => [created, ...prev]);
       if (!isCourse && !isPaidConsultation) {
         persistFreeCount(freeConsultationsUsed + 1);
       }
@@ -291,74 +205,29 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
       setTopic('');
       setNotes('');
       setFeedback({ type: 'ok', text: successText });
-    };
-
-    if (showcaseMode) {
-      createLocalBooking();
-      setSubmitting(false);
-      return;
-    }
-
-    try {
-      const res = await apiFetch<{
-        consultation: Consultation;
-        free_consultations_used?: number;
-      }>('/api/consultations', {
-        method: 'POST',
-        body: JSON.stringify({
-          expert_id: bookingExpert.id,
-          booking_type: apiBookingType,
-          topic: normalizedTopic,
-          scheduled_date: date,
-          scheduled_time: time,
-          notes,
-        }),
-      });
-      if (typeof res.free_consultations_used === 'number') {
-        persistFreeCount(res.free_consultations_used);
-      } else if (!isCourse && !isPaidConsultation) {
-        persistFreeCount(freeConsultationsUsed + 1);
-      }
-      setBookingExpert(null);
-      setTopic('');
-      setNotes('');
-      setFeedback({ type: 'ok', text: successText });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'تعذر إرسال الطلب.';
-      if (message.includes('4') || message.includes('المجاني')) {
-        persistFreeCount(MAX_FREE_CONSULTATIONS);
-        setFeedback({ type: 'err', text: message });
-      } else if (!backendOnline || usingDemoExperts) {
-        createLocalBooking();
-      } else {
-        setFeedback({ type: 'err', text: message });
-      }
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر حفظ الحجز في Supabase.',
+      });
     } finally {
       setSubmitting(false);
     }
   }
 
   async function handleUpdateStatus(id: string, status: 'confirmed' | 'completed' | 'cancelled') {
-    const target = consultations.find((c) => c.id === id) || localConsultations.find((c) => c.id === id);
-    if (showcaseMode) {
-      setLocalConsultations((prev) => prev.map((c) => (c.id === id ? { ...c, status } : c)));
-      setConsultations((prev) => prev.map((c) => (c.id === id ? { ...c, status } : c)));
-      if (status === 'cancelled' && target && target.fee_iqd === 0 && target.status !== 'cancelled') {
-        persistFreeCount(Math.max(0, freeConsultationsUsed - 1));
-      }
-      return;
-    }
+    const target = consultations.find((c) => c.id === id);
     try {
-      await apiFetch(`/api/consultations/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      });
+      await updateBookingStatusInSupabase(id, status);
       setConsultations((prev) => prev.map((c) => (c.id === id ? { ...c, status } : c)));
       if (status === 'cancelled' && target && target.fee_iqd === 0 && target.status !== 'cancelled') {
         persistFreeCount(Math.max(0, freeConsultationsUsed - 1));
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الحجز في Supabase.',
+      });
     }
   }
 
@@ -384,13 +253,7 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
           </button>
           <button
             type="button"
-            onClick={() => {
-              if (!currentUser && backendOnline && !usingDemoExperts) {
-                onRequireAuth();
-                return;
-              }
-              setSubTab('consultations');
-            }}
+            onClick={() => setSubTab('consultations')}
             className={`min-h-[40px] px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
               subTab === 'consultations' ? 'bg-[#173D32] text-white shadow-sm' : 'text-[#4B3428] hover:text-[#102C25]'
             }`}
@@ -399,6 +262,31 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
           </button>
         </div>
       </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="p-4 rounded-2xl bg-[#79543B]/10 border border-[#79543B]/35 text-[#4B3428] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 text-[#79543B] shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">فشل تحميل البيانات من Supabase</p>
+              <p className="text-xs mt-0.5">{errorMsg}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void fetchSupabaseBookings();
+              if (subTab !== 'consultations') void fetchSupabaseExperts();
+            }}
+            className="min-h-[38px] px-4 rounded-xl bg-[#79543B] hover:bg-[#4B3428] text-white text-xs font-semibold shrink-0 self-start sm:self-center transition-colors"
+          >
+            إعادة المحاولة
+          </button>
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -504,7 +392,9 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
           ) : experts.length === 0 ? (
             <div className="darb-card rounded-2xl p-10 text-center space-y-3">
               <p className="text-base font-bold text-[#102C25]">لم يتم العثور على خبراء مطابقين</p>
-              <p className="text-sm text-[#77766C]">جرّب تعديل خيارات التخصص أو المحافظة.</p>
+              <p className="text-sm text-[#77766C]">
+                تأكد من وجود صفوف في جدول experts داخل Supabase أو جرّب تعديل خيارات التخصص والمحافظة.
+              </p>
               <button
                 type="button"
                 onClick={() => {
@@ -605,13 +495,7 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          if (!currentUser && backendOnline && !usingDemoExperts) {
-                            onRequireAuth();
-                            return;
-                          }
-                          openExpertModal(expert, 'course');
-                        }}
+                        onClick={() => openExpertModal(expert, 'course')}
                         className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#173D32] hover:bg-[#102C25] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                       >
                         <GraduationCap className="w-4 h-4 text-[#B69A68]" />
@@ -620,13 +504,7 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
 
                       <button
                         type="button"
-                        onClick={() => {
-                          if (!currentUser && backendOnline && !usingDemoExperts) {
-                            onRequireAuth();
-                            return;
-                          }
-                          openExpertModal(expert, 'consultation');
-                        }}
+                        onClick={() => openExpertModal(expert, 'consultation')}
                         className={`flex-1 min-h-[44px] px-3.5 rounded-xl text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                           hasExhaustedFree
                             ? 'bg-[#4B3428] hover:bg-[#3A271D]'
@@ -737,7 +615,7 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
                     {isExpertViewing && c.status === 'pending' && (
                       <button
                         type="button"
-                        onClick={() => handleUpdateStatus(c.id, 'confirmed')}
+                        onClick={() => void handleUpdateStatus(c.id, 'confirmed')}
                         className="min-h-[40px] px-3.5 rounded-xl bg-[#173D32] hover:bg-[#102C25] text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -748,7 +626,7 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
                     {isExpertViewing && c.status === 'confirmed' && (
                       <button
                         type="button"
-                        onClick={() => handleUpdateStatus(c.id, 'completed')}
+                        onClick={() => void handleUpdateStatus(c.id, 'completed')}
                         className="min-h-[40px] px-3.5 rounded-xl bg-[#285746] hover:bg-[#173D32] text-white text-xs font-semibold transition-colors"
                       >
                         إتمام الجلسة
@@ -758,7 +636,7 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
                     {(c.status === 'pending' || c.status === 'confirmed') && (
                       <button
                         type="button"
-                        onClick={() => handleUpdateStatus(c.id, 'cancelled')}
+                        onClick={() => void handleUpdateStatus(c.id, 'cancelled')}
                         className="min-h-[40px] px-3 rounded-xl border border-[#E5DED1] text-xs font-medium text-[#79543B] hover:bg-[#EEE8DC] transition-colors"
                       >
                         إلغاء
@@ -849,7 +727,6 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
                 </div>
               )}
 
-              {/* Expert Summary & Mode Switcher */}
               <div className="rounded-2xl bg-[#F7F4ED] border border-[#E5DED1] p-4 space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Bell,
   Briefcase,
@@ -19,10 +19,16 @@ import { JobsView } from './components/JobsView';
 import { MessagesView } from './components/MessagesView';
 import { NotificationsView } from './components/NotificationsView';
 import { ProfileView } from './components/ProfileView';
-import { apiFetch, setAuthToken } from './lib/api';
+import { setAuthToken } from './lib/api';
 import { ROLE_LABELS } from './lib/format';
 import { cachePartnerHint, type PartnerSummary } from './lib/messaging';
-import type { AppNotification, ChatMessage, UserProfile } from './types';
+import {
+  fetchProfileByEmailFromSupabase,
+  fetchProfileByIdFromSupabase,
+  isSupabaseConfigured,
+  supabase,
+} from './lib/supabase';
+import type { AppNotification, UserProfile } from './types';
 
 type ActiveTab =
   | 'home'
@@ -43,59 +49,44 @@ export default function App() {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [chatPartnerId, setChatPartnerId] = useState<string | null>(null);
   const [chatPartnerHint, setChatPartnerHint] = useState<PartnerSummary | null>(null);
-  const [incomingMessage, setIncomingMessage] = useState<ChatMessage | null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
 
-  const loadNotifications = useCallback(async () => {
-    try {
-      const res = await apiFetch<{ notifications: AppNotification[] }>('/api/notifications');
-      setNotifications(res.notifications);
-    } catch {
-      setNotifications([]);
-    }
-  }, []);
-
-  // Connect real-time SSE stream whenever authenticated
+  // Restore active user profile from Supabase session on reload
   useEffect(() => {
-    if (!currentUser) {
-      setNotifications([]);
-      return;
-    }
-    loadNotifications();
+    if (!isSupabaseConfigured || !supabase) return;
+    const client = supabase;
 
-    let es: EventSource | null = null;
-    let cancelled = false;
+    const restoreSessionProfile = async () => {
+      try {
+        const { data } = await client.auth.getSession();
+        const supaUser = data.session?.user;
+        if (!supaUser) return;
+        const profile =
+          (await fetchProfileByIdFromSupabase(supaUser.id)) ||
+          (supaUser.email ? await fetchProfileByEmailFromSupabase(supaUser.email) : null);
+        if (profile) {
+          setAuthToken(data.session?.access_token || 'supabase_session');
+          setCurrentUser(profile);
+        }
+      } catch {
+        // ignore session restore error
+      }
+    };
 
-    apiFetch<{ ticket: string }>('/api/stream-ticket', { method: 'POST' })
-      .then((res) => {
-        if (cancelled) return;
-        es = new EventSource(`/api/stream?ticket=${encodeURIComponent(res.ticket)}`);
-        es.addEventListener('message', (ev) => {
-          try {
-            const msg = JSON.parse((ev as MessageEvent).data) as ChatMessage;
-            setIncomingMessage(msg);
-          } catch {
-            // ignore
-          }
-        });
-        es.addEventListener('notification', (ev) => {
-          try {
-            const notif = JSON.parse((ev as MessageEvent).data) as AppNotification;
-            setNotifications((prev) => [notif, ...prev]);
-          } catch {
-            // ignore
-          }
-        });
-      })
-      .catch(() => {
-        // Fallback silently if stream ticket fails
-      });
+    void restoreSessionProfile();
+    const { data: authListener } = client.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        setAuthToken(null);
+        setCurrentUser(null);
+      } else if (event === 'SIGNED_IN') {
+        void restoreSessionProfile();
+      }
+    });
 
     return () => {
-      cancelled = true;
-      es?.close();
+      authListener.subscription.unsubscribe();
     };
-  }, [currentUser, loadNotifications]);
+  }, []);
 
   function handleAuthenticated(token: string, user: UserProfile) {
     setAuthToken(token);
@@ -110,6 +101,9 @@ export default function App() {
   }
 
   function handleLogout() {
+    if (isSupabaseConfigured && supabase) {
+      void supabase.auth.signOut();
+    }
     setAuthToken(null);
     setCurrentUser(null);
     setNotifications([]);
@@ -139,7 +133,6 @@ export default function App() {
 
   const unreadNotifsCount = notifications.filter((n) => !n.is_read).length;
 
-  // Concise single-line navigation items (4-5 items for Top Bar Contract & Mobile Bottom Bar)
   const navItems: { id: ActiveTab; label: string; icon: typeof Compass; requiresAuth?: boolean }[] = [
     { id: 'home', label: 'الرئيسية', icon: Compass },
     { id: 'jobs', label: 'الوظائف', icon: Briefcase },
@@ -153,7 +146,6 @@ export default function App() {
     { id: 'messages' as ActiveTab, label: 'الرسائل', icon: MessageSquare },
   ];
 
-  // Mobile bottom nav capped at 5 destinations
   const mobileBottomNav: { id: ActiveTab; label: string; icon: typeof Compass }[] = [
     { id: 'home', label: 'الرئيسية', icon: Compass },
     { id: 'jobs', label: 'الوظائف', icon: Briefcase },
@@ -189,7 +181,6 @@ export default function App() {
       {/* Deep Forest Green Top Navigation Bar */}
       <header className="sticky top-0 z-30 h-14 sm:h-16 bg-[#102C25] text-[#F7F4ED] border-b border-[#285746]/60 shadow-[0_2px_10px_rgba(16,44,37,0.12)]">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
             onClick={() => setActiveTab('home')}
@@ -200,7 +191,6 @@ export default function App() {
             <span className="text-sm font-bold tracking-wider text-[#F7F4ED]">DARB</span>
           </button>
 
-          {/* Zone 2: Clean single-line navigation links */}
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#D8C3A5]">
             {navItems.map((item) => {
               const isActive = activeTab === item.id;
@@ -239,7 +229,6 @@ export default function App() {
             )}
           </nav>
 
-          {/* Zone 3: Single Primary Action / Account Menu */}
           <div className="flex items-center gap-2 shrink-0">
             {currentUser ? (
               <div className="flex items-center gap-2">
@@ -285,7 +274,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-24 md:pb-12">
         {activeTab === 'home' && (
           <HomeView
@@ -319,8 +307,8 @@ export default function App() {
             currentUser={currentUser}
             initialPartnerId={chatPartnerId}
             initialPartnerHint={chatPartnerHint}
-            incomingMessage={incomingMessage}
-            onThreadsUpdated={loadNotifications}
+            incomingMessage={null}
+            onThreadsUpdated={() => {}}
             onRequireAuth={() => openAuth('login')}
           />
         )}
@@ -328,7 +316,12 @@ export default function App() {
         {activeTab === 'notifications' && currentUser && (
           <NotificationsView
             notifications={notifications}
-            onRefresh={loadNotifications}
+            onMarkAllRead={() =>
+              setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })))
+            }
+            onMarkRead={(id) =>
+              setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)))
+            }
             onNavigateTab={(tab) => setActiveTab(tab as ActiveTab)}
           />
         )}
@@ -344,7 +337,6 @@ export default function App() {
         {activeTab === 'admin' && currentUser && currentUser.role === 'admin' && <AdminDashboard />}
       </main>
 
-      {/* Clean Footer (desktop) */}
       <footer className="hidden md:block border-t border-[#E5DED1] bg-[#EEE8DC]/70 py-6">
         <div className="max-w-7xl mx-auto px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-[#77766C]">
           <span>منصة درب المهنية — العراق · العملة المعتمدة: الدينار العراقي (IQD)</span>
@@ -364,7 +356,6 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Mobile Fixed Bottom Tab Bar */}
       <nav
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E5DED1] shadow-[0_-4px_16px_rgba(16,44,37,0.06)]"
         aria-label="التنقل السريع"

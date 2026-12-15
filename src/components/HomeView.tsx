@@ -1,12 +1,10 @@
-import { useEffect, useState } from 'react';
-import { ArrowLeft, Briefcase, MapPin, ShieldCheck, Star, UserCheck } from 'lucide-react';
-import { apiFetch } from '../lib/api';
-import { DEMO_EXPERTS, DEMO_HIGHLIGHTS, DEMO_JOBS } from '../lib/demoData';
+import { useCallback, useEffect, useState } from 'react';
+import { AlertCircle, ArrowLeft, Briefcase, MapPin, ShieldCheck, Star, UserCheck } from 'lucide-react';
 import { formatIQD, formatRelativeTimeAr, formatSalaryRangeIQD } from '../lib/format';
 import {
   fetchLiveExpertsFromSupabase,
   fetchLiveJobsFromSupabase,
-  isSupabaseConfigured,
+  getSupabaseConfigError,
   subscribeToSupabaseTable,
 } from '../lib/supabase';
 import type { JobListing, UserProfile } from '../types';
@@ -19,90 +17,79 @@ interface HomeViewProps {
 }
 
 export function HomeView({ currentUser, onNavigateTab, onSelectJob, onOpenAuth }: HomeViewProps) {
-  const [highlights, setHighlights] = useState(DEMO_HIGHLIGHTS);
-  const [featuredJobs, setFeaturedJobs] = useState<JobListing[]>(() => DEMO_JOBS.slice(0, 4));
-  const [featuredExperts, setFeaturedExperts] = useState<UserProfile[]>(() => DEMO_EXPERTS.slice(0, 3));
+  const [highlights, setHighlights] = useState({ jobsCount: 0, expertsCount: 0, employersCount: 0 });
+  const [featuredJobs, setFeaturedJobs] = useState<JobListing[]>([]);
+  const [featuredExperts, setFeaturedExperts] = useState<UserProfile[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [heroImgError, setHeroImgError] = useState(false);
   const [onboardingStep, setOnboardingStep] = useState(0);
 
-  useEffect(() => {
-    if (isSupabaseConfigured) {
-      let active = true;
-      const loadFromSupabase = async () => {
-        const [jobsResult, expertsResult] = await Promise.allSettled([
-          fetchLiveJobsFromSupabase(),
-          fetchLiveExpertsFromSupabase(),
-        ]);
-
-        if (!active) return;
-
-        let nextJobsCount = DEMO_HIGHLIGHTS.jobsCount;
-        let nextExpertsCount = DEMO_HIGHLIGHTS.expertsCount;
-        let nextEmployersCount = DEMO_HIGHLIGHTS.employersCount;
-
-        if (jobsResult.status === 'fulfilled') {
-          const liveJobs = jobsResult.value;
-          setFeaturedJobs(liveJobs.slice(0, 4));
-          nextJobsCount = liveJobs.length;
-          const uniqueCompanies = new Set(liveJobs.map((j) => j.company_name).filter(Boolean));
-          if (uniqueCompanies.size > 0) {
-            nextEmployersCount = uniqueCompanies.size;
-          }
-        }
-
-        if (expertsResult.status === 'fulfilled') {
-          const liveExperts = expertsResult.value;
-          setFeaturedExperts(liveExperts.slice(0, 3));
-          nextExpertsCount = liveExperts.length;
-        }
-
-        setHighlights({
-          jobsCount: nextJobsCount,
-          expertsCount: nextExpertsCount,
-          employersCount: nextEmployersCount,
-        });
-      };
-
-      void loadFromSupabase();
-      const unsubJobs = subscribeToSupabaseTable('jobs', () => void loadFromSupabase());
-      const unsubExperts = subscribeToSupabaseTable('experts', () => void loadFromSupabase());
-      const onFocus = () => void loadFromSupabase();
-      window.addEventListener('focus', onFocus);
-
-      return () => {
-        active = false;
-        unsubJobs();
-        unsubExperts();
-        window.removeEventListener('focus', onFocus);
-      };
+  const loadFromSupabase = useCallback(async () => {
+    const configErr = getSupabaseConfigError();
+    if (configErr) {
+      setErrorMsg(configErr);
+      setLoading(false);
+      return;
     }
 
-    apiFetch<{ jobsCount: number; expertsCount: number; employersCount: number }>('/api/public/highlights')
-      .then((res) => {
-        if (res.jobsCount > 0 || res.expertsCount > 0 || res.employersCount > 0) {
-          setHighlights({
-            jobsCount: res.jobsCount > 0 ? res.jobsCount : DEMO_HIGHLIGHTS.jobsCount,
-            expertsCount: res.expertsCount > 0 ? res.expertsCount : DEMO_HIGHLIGHTS.expertsCount,
-            employersCount: res.employersCount > 0 ? res.employersCount : DEMO_HIGHLIGHTS.employersCount,
-          });
-        }
-      })
-      .catch(() => {});
-    apiFetch<{ jobs: JobListing[] }>('/api/jobs')
-      .then((res) => {
-        if (res.jobs && res.jobs.length > 0) {
-          setFeaturedJobs(res.jobs.slice(0, 4));
-        }
-      })
-      .catch(() => {});
-    apiFetch<{ experts: UserProfile[] }>('/api/experts')
-      .then((res) => {
-        if (res.experts && res.experts.length > 0) {
-          setFeaturedExperts(res.experts.slice(0, 3));
-        }
-      })
-      .catch(() => {});
+    setLoading(true);
+    setErrorMsg(null);
+    const [jobsResult, expertsResult] = await Promise.allSettled([
+      fetchLiveJobsFromSupabase(),
+      fetchLiveExpertsFromSupabase(),
+    ]);
+
+    const errors: string[] = [];
+    let nextJobsCount = 0;
+    let nextExpertsCount = 0;
+    let nextEmployersCount = 0;
+
+    if (jobsResult.status === 'fulfilled') {
+      const liveJobs = jobsResult.value;
+      setFeaturedJobs(liveJobs.slice(0, 4));
+      nextJobsCount = liveJobs.length;
+      const uniqueCompanies = new Set(liveJobs.map((j) => j.company_name).filter(Boolean));
+      nextEmployersCount = uniqueCompanies.size;
+    } else {
+      setFeaturedJobs([]);
+      errors.push(jobsResult.reason instanceof Error ? jobsResult.reason.message : 'فشل قراءة الوظائف.');
+    }
+
+    if (expertsResult.status === 'fulfilled') {
+      const liveExperts = expertsResult.value;
+      setFeaturedExperts(liveExperts.slice(0, 3));
+      nextExpertsCount = liveExperts.length;
+    } else {
+      setFeaturedExperts([]);
+      errors.push(expertsResult.reason instanceof Error ? expertsResult.reason.message : 'فشل قراءة الخبراء.');
+    }
+
+    setHighlights({
+      jobsCount: nextJobsCount,
+      expertsCount: nextExpertsCount,
+      employersCount: nextEmployersCount,
+    });
+
+    if (errors.length > 0) {
+      setErrorMsg(errors.join(' · '));
+    }
+    setLoading(false);
   }, []);
+
+  useEffect(() => {
+    void loadFromSupabase();
+    const unsubJobs = subscribeToSupabaseTable('jobs', () => void loadFromSupabase());
+    const unsubExperts = subscribeToSupabaseTable('experts', () => void loadFromSupabase());
+    const onFocus = () => void loadFromSupabase();
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      unsubJobs();
+      unsubExperts();
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadFromSupabase]);
 
   return (
     <div className="space-y-10">
@@ -167,12 +154,36 @@ export function HomeView({ currentUser, onNavigateTab, onSelectJob, onOpenAuth }
         </div>
       </section>
 
+      {errorMsg && (
+        <div
+          role="alert"
+          className="p-4 rounded-2xl bg-[#79543B]/10 border border-[#79543B]/35 text-[#4B3428] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 text-[#79543B] shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">تعذر الاتصال بقاعدة بيانات Supabase</p>
+              <p className="text-xs mt-0.5">{errorMsg}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadFromSupabase()}
+            className="min-h-[38px] px-4 rounded-xl bg-[#79543B] hover:bg-[#4B3428] text-white text-xs font-semibold shrink-0 self-start sm:self-center transition-colors"
+          >
+            إعادة المحاولة
+          </button>
+        </div>
+      )}
+
       {/* Adjacent Proof & Platform Metrics Row */}
       <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="darb-card rounded-2xl p-5 flex items-center justify-between">
           <div>
             <p className="text-xs text-[#77766C]">وظائف نشطة حالياً</p>
-            <p className="text-2xl font-bold text-[#173D32] tabular-nums mt-1">{highlights.jobsCount}</p>
+            <p className="text-2xl font-bold text-[#173D32] tabular-nums mt-1">
+              {loading ? '...' : highlights.jobsCount}
+            </p>
           </div>
           <div className="w-11 h-11 rounded-xl bg-[#EEE8DC] flex items-center justify-center">
             <Briefcase className="w-5 h-5 text-[#79543B]" />
@@ -181,7 +192,9 @@ export function HomeView({ currentUser, onNavigateTab, onSelectJob, onOpenAuth }
         <div className="darb-card rounded-2xl p-5 flex items-center justify-between">
           <div>
             <p className="text-xs text-[#77766C]">خبراء ومستشارون مهنيون</p>
-            <p className="text-2xl font-bold text-[#173D32] tabular-nums mt-1">{highlights.expertsCount}</p>
+            <p className="text-2xl font-bold text-[#173D32] tabular-nums mt-1">
+              {loading ? '...' : highlights.expertsCount}
+            </p>
           </div>
           <div className="w-11 h-11 rounded-xl bg-[#EEE8DC] flex items-center justify-center">
             <UserCheck className="w-5 h-5 text-[#79543B]" />
@@ -190,7 +203,9 @@ export function HomeView({ currentUser, onNavigateTab, onSelectJob, onOpenAuth }
         <div className="darb-card rounded-2xl p-5 flex items-center justify-between">
           <div>
             <p className="text-xs text-[#77766C]">شركات ومؤسسات عراقية</p>
-            <p className="text-2xl font-bold text-[#173D32] tabular-nums mt-1">{highlights.employersCount}</p>
+            <p className="text-2xl font-bold text-[#173D32] tabular-nums mt-1">
+              {loading ? '...' : highlights.employersCount}
+            </p>
           </div>
           <div className="w-11 h-11 rounded-xl bg-[#EEE8DC] flex items-center justify-center">
             <ShieldCheck className="w-5 h-5 text-[#B69A68]" />
@@ -295,40 +310,52 @@ export function HomeView({ currentUser, onNavigateTab, onSelectJob, onOpenAuth }
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {featuredJobs.map((job) => (
-            <button
-              key={job.id}
-              type="button"
-              onClick={() => onSelectJob(job.id)}
-              className="text-right darb-card rounded-2xl hover:border-[#173D32] p-5 transition-all flex flex-col justify-between gap-3"
-            >
-              <div>
-                <div className="flex items-center gap-1.5 text-xs text-[#77766C]">
-                  <span className="font-semibold text-[#4B3428]">{job.company_name}</span>
-                  {job.company_verified && <ShieldCheck className="w-3.5 h-3.5 text-[#B69A68]" />}
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {[1, 2].map((i) => (
+              <div key={i} className="h-36 rounded-2xl bg-[#EEE8DC]/60 border border-[#E5DED1] animate-pulse" />
+            ))}
+          </div>
+        ) : featuredJobs.length === 0 ? (
+          <div className="darb-card rounded-2xl p-8 text-center text-sm text-[#77766C]">
+            لا توجد وظائف منشورة في قاعدة البيانات حالياً.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {featuredJobs.map((job) => (
+              <button
+                key={job.id}
+                type="button"
+                onClick={() => onSelectJob(job.id)}
+                className="text-right darb-card rounded-2xl hover:border-[#173D32] p-5 transition-all flex flex-col justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs text-[#77766C]">
+                    <span className="font-semibold text-[#4B3428]">{job.company_name}</span>
+                    {job.company_verified && <ShieldCheck className="w-3.5 h-3.5 text-[#B69A68]" />}
+                  </div>
+                  <h3 className="text-base font-bold text-[#252D27] mt-1">{job.title}</h3>
+                  <div className="flex items-center gap-2 text-xs text-[#77766C] mt-2">
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5 text-[#79543B]" />
+                      {job.governorate}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{job.work_type}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatRelativeTimeAr(job.created_at)}</span>
+                  </div>
                 </div>
-                <h3 className="text-base font-bold text-[#252D27] mt-1">{job.title}</h3>
-                <div className="flex items-center gap-2 text-xs text-[#77766C] mt-2">
-                  <span className="inline-flex items-center gap-1">
-                    <MapPin className="w-3.5 h-3.5 text-[#79543B]" />
-                    {job.governorate}
+                <div className="pt-3 border-t border-[#EEE8DC] w-full flex items-center justify-between">
+                  <span className="text-sm font-bold text-[#173D32] font-mono-num">
+                    {formatSalaryRangeIQD(job.salary_min_iqd, job.salary_max_iqd)}
                   </span>
-                  <span aria-hidden="true">·</span>
-                  <span>{job.work_type}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{formatRelativeTimeAr(job.created_at)}</span>
+                  <span className="text-xs font-semibold text-[#79543B]">التفاصيل والتقديم ←</span>
                 </div>
-              </div>
-              <div className="pt-3 border-t border-[#EEE8DC] w-full flex items-center justify-between">
-                <span className="text-sm font-bold text-[#173D32] font-mono-num">
-                  {formatSalaryRangeIQD(job.salary_min_iqd, job.salary_max_iqd)}
-                </span>
-                <span className="text-xs font-semibold text-[#79543B]">التفاصيل والتقديم ←</span>
-              </div>
-            </button>
-          ))}
-        </div>
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Featured Experts */}
@@ -347,52 +374,64 @@ export function HomeView({ currentUser, onNavigateTab, onSelectJob, onOpenAuth }
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {featuredExperts.map((exp) => (
-            <button
-              key={exp.id}
-              type="button"
-              onClick={() => onNavigateTab('experts')}
-              className="text-right darb-card rounded-2xl hover:border-[#173D32] p-5 transition-all space-y-3"
-            >
-              <div className="flex items-center gap-3">
-                {exp.avatar_url ? (
-                  <img
-                    src={exp.avatar_url}
-                    alt={exp.name}
-                    referrerPolicy="no-referrer"
-                    className="w-12 h-12 rounded-xl object-cover border border-[#E5DED1]"
-                  />
-                ) : (
-                  <div className="w-12 h-12 rounded-xl bg-[#EEE8DC] text-[#79543B] flex items-center justify-center">
-                    <UserCheck className="w-5 h-5" />
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="h-32 rounded-2xl bg-[#EEE8DC]/60 border border-[#E5DED1] animate-pulse" />
+            ))}
+          </div>
+        ) : featuredExperts.length === 0 ? (
+          <div className="darb-card rounded-2xl p-8 text-center text-sm text-[#77766C]">
+            لا يوجد خبراء مسجلون في قاعدة البيانات حالياً.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {featuredExperts.map((exp) => (
+              <button
+                key={exp.id}
+                type="button"
+                onClick={() => onNavigateTab('experts')}
+                className="text-right darb-card rounded-2xl hover:border-[#173D32] p-5 transition-all space-y-3"
+              >
+                <div className="flex items-center gap-3">
+                  {exp.avatar_url ? (
+                    <img
+                      src={exp.avatar_url}
+                      alt={exp.name}
+                      referrerPolicy="no-referrer"
+                      className="w-12 h-12 rounded-xl object-cover border border-[#E5DED1]"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-xl bg-[#EEE8DC] text-[#79543B] flex items-center justify-center">
+                      <UserCheck className="w-5 h-5" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1">
+                      <h3 className="text-sm font-bold text-[#252D27] truncate">{exp.name}</h3>
+                      {exp.verified && <ShieldCheck className="w-3.5 h-3.5 text-[#B69A68] shrink-0" />}
+                    </div>
+                    <p className="text-xs text-[#77766C] truncate">{exp.specialty}</p>
                   </div>
-                )}
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1">
-                    <h3 className="text-sm font-bold text-[#252D27] truncate">{exp.name}</h3>
-                    {exp.verified && <ShieldCheck className="w-3.5 h-3.5 text-[#B69A68] shrink-0" />}
-                  </div>
-                  <p className="text-xs text-[#77766C] truncate">{exp.specialty}</p>
                 </div>
-              </div>
 
-              <div className="flex items-center justify-between text-xs pt-2 border-t border-[#EEE8DC] gap-2">
-                <div className="min-w-0">
-                  <span className="font-bold text-[#687C5B]">الاستشارة: مجاناً</span>
-                  <span className="text-[#D8C3A5] mx-1.5">·</span>
-                  <span className="font-bold text-[#173D32] font-mono-num">
-                    الكورس: {formatIQD(exp.consultation_fee_iqd)}
+                <div className="flex items-center justify-between text-xs pt-2 border-t border-[#EEE8DC] gap-2">
+                  <div className="min-w-0">
+                    <span className="font-bold text-[#687C5B]">الاستشارة: مجاناً</span>
+                    <span className="text-[#D8C3A5] mx-1.5">·</span>
+                    <span className="font-bold text-[#173D32] font-mono-num">
+                      الكورس: {formatIQD(exp.consultation_fee_iqd)}
+                    </span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-[#B69A68] font-semibold tabular-nums shrink-0">
+                    <Star className="w-3.5 h-3.5 fill-current" />
+                    {exp.rating.toFixed(1)}
                   </span>
                 </div>
-                <span className="inline-flex items-center gap-1 text-[#B69A68] font-semibold tabular-nums shrink-0">
-                  <Star className="w-3.5 h-3.5 fill-current" />
-                  {exp.rating.toFixed(1)}
-                </span>
-              </div>
-            </button>
-          ))}
-        </div>
+              </button>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

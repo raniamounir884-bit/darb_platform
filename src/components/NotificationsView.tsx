@@ -1,24 +1,23 @@
 import { Bell, CheckCheck } from 'lucide-react';
-import { apiFetch } from '../lib/api';
 import { formatRelativeTimeAr } from '../lib/format';
 import type { AppNotification } from '../types';
 
 interface NotificationsViewProps {
   notifications: AppNotification[];
-  onRefresh: () => Promise<void>;
+  onMarkAllRead: () => void;
+  onMarkRead: (id: string) => void;
   onNavigateTab: (tab: string) => void;
 }
 
-export function NotificationsView({ notifications, onRefresh, onNavigateTab }: NotificationsViewProps) {
-  async function handleReadAll() {
-    await apiFetch('/api/notifications/read-all', { method: 'PATCH' });
-    await onRefresh();
-  }
-
-  async function handleOpenNotification(n: AppNotification) {
+export function NotificationsView({
+  notifications,
+  onMarkAllRead,
+  onMarkRead,
+  onNavigateTab,
+}: NotificationsViewProps) {
+  function handleOpenNotification(n: AppNotification) {
     if (!n.is_read) {
-      await apiFetch(`/api/notifications/${n.id}/read`, { method: 'PATCH' });
-      await onRefresh();
+      onMarkRead(n.id);
     }
     if (n.link_tab) {
       onNavigateTab(n.link_tab);
@@ -40,7 +39,7 @@ export function NotificationsView({ notifications, onRefresh, onNavigateTab }: N
         {unreadCount > 0 && (
           <button
             type="button"
-            onClick={handleReadAll}
+            onClick={onMarkAllRead}
             className="min-h-[42px] px-4 rounded-xl border border-[#E5DED1] bg-white hover:border-[#79543B] text-xs font-semibold text-[#4B3428] inline-flex items-center gap-1.5 transition-colors"
           >
             <CheckCheck className="w-4 h-4 text-[#173D32]" />
@@ -71,9 +70,7 @@ export function NotificationsView({ notifications, onRefresh, onNavigateTab }: N
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm font-bold text-[#102C25]">{n.title}</h3>
-                  {!n.is_read && (
-                    <span className="text-[11px] font-semibold text-[#173D32]">جديد</span>
-                  )}
+                  {!n.is_read && <span className="text-[11px] font-semibold text-[#173D32]">جديد</span>}
                 </div>
                 <p className="text-sm text-[#252D27]">{n.body}</p>
                 <p className="text-xs text-[#77766C]">{formatRelativeTimeAr(n.created_at)}</p>

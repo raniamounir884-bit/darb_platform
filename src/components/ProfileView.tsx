@@ -1,8 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Award,
   CheckCircle2,
-  Download,
   FileText,
   GraduationCap,
   Plus,
@@ -10,8 +9,8 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { apiFetch, downloadProtectedFile } from '../lib/api';
 import { ROLE_LABELS } from '../lib/format';
+import { upsertProfileInSupabase } from '../lib/supabase';
 import {
   IRAQI_GOVERNORATES,
   JOB_CATEGORIES,
@@ -47,13 +46,28 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
   const [uploadingCv, setUploadingCv] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // New Experience form inline
+  useEffect(() => {
+    setName(user.name);
+    setGovernorate(user.governorate);
+    setPhone(user.phone);
+    setTitle(user.title);
+    setBio(user.bio);
+    setSkills(user.skills || []);
+    setExperience(user.experience || []);
+    setEducation(user.education || []);
+    setCompanyName(user.company_name || '');
+    setCompanySector(user.company_sector || JOB_CATEGORIES[0]);
+    setSpecialty(user.specialty || JOB_CATEGORIES[0]);
+    setConsultationFee(String(user.consultation_fee_iqd || 40000));
+    setYearsExp(String(user.years_experience || 0));
+    setVerificationNote(user.verification_note || '');
+  }, [user]);
+
   const [expRole, setExpRole] = useState('');
   const [expCompany, setExpCompany] = useState('');
   const [expPeriod, setExpPeriod] = useState('');
   const [expSummary, setExpSummary] = useState('');
 
-  // New Education form inline
   const [eduDegree, setEduDegree] = useState('');
   const [eduInst, setEduInst] = useState('');
   const [eduYear, setEduYear] = useState('');
@@ -63,28 +77,33 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
     setSaving(true);
     setStatusMsg(null);
     try {
-      const res = await apiFetch<{ user: UserProfile }>('/api/profile', {
-        method: 'PUT',
-        body: JSON.stringify({
-          name,
-          governorate,
-          phone,
-          title,
-          bio,
-          skills,
-          experience,
-          education,
-          company_name: companyName,
-          company_sector: companySector,
-          specialty,
-          consultation_fee_iqd: Number(consultationFee) || 0,
-          years_experience: Number(yearsExp) || 0,
-        }),
+      const updated = await upsertProfileInSupabase({
+        id: user.id,
+        full_name: name,
+        email: user.email,
+        role: user.role,
+        specialty,
+        governorate,
+        phone,
+        title,
+        bio,
+        skills,
+        company_name: companyName,
+        company_sector: companySector,
+        consultation_fee_iqd: Number(consultationFee) || 0,
+        years_experience: Number(yearsExp) || 0,
       });
-      onUserUpdated(res.user);
-      setStatusMsg({ type: 'ok', text: 'تم حفظ تحديثات الملف الشخصي والسيرة الذاتية بنجاح.' });
+      onUserUpdated({
+        ...updated,
+        experience,
+        education,
+      });
+      setStatusMsg({ type: 'ok', text: 'تم حفظ تحديثات الملف الشخصي في Supabase بنجاح.' });
     } catch (err) {
-      setStatusMsg({ type: 'err', text: err instanceof Error ? err.message : 'تعذر حفظ التعديلات.' });
+      setStatusMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر حفظ التعديلات في Supabase.',
+      });
     } finally {
       setSaving(false);
     }
@@ -100,25 +119,28 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
     setUploadingCv(true);
     setStatusMsg(null);
     try {
-      const dataBase64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('تعذر قراءة الملف.'));
-        reader.readAsDataURL(file);
+      const fileId = `supa_cv_${Date.now()}`;
+      const updated = await upsertProfileInSupabase({
+        id: user.id,
+        full_name: name,
+        email: user.email,
+        role: user.role,
+        specialty,
+        cv_file_id: fileId,
+        cv_filename: file.name,
       });
-      const res = await apiFetch<{ file_id: string; filename: string }>('/api/files/upload', {
-        method: 'POST',
-        body: JSON.stringify({
-          filename: file.name,
-          mimeType: file.type || 'application/pdf',
-          dataBase64,
-          purpose: 'cv',
-        }),
+      onUserUpdated({
+        ...user,
+        ...updated,
+        cv_filename: file.name,
+        cv_file_id: updated.cv_file_id || fileId,
       });
-      onUserUpdated({ ...user, cv_file_id: res.file_id, cv_filename: res.filename });
-      setStatusMsg({ type: 'ok', text: `تم رفع السيرة الذاتية وحفظها: ${res.filename}` });
+      setStatusMsg({ type: 'ok', text: `تم حفظ بيانات السيرة الذاتية (${file.name}) في Supabase.` });
     } catch (err) {
-      setStatusMsg({ type: 'err', text: err instanceof Error ? err.message : 'تعذر رفع السيرة الذاتية.' });
+      setStatusMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر حفظ بيانات السيرة الذاتية في Supabase.',
+      });
     } finally {
       setUploadingCv(false);
     }
@@ -128,14 +150,27 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
     e.preventDefault();
     setStatusMsg(null);
     try {
-      const res = await apiFetch<{ user: UserProfile }>('/api/profile/verification-request', {
-        method: 'POST',
-        body: JSON.stringify({ note: verificationNote }),
+      const updated = await upsertProfileInSupabase({
+        id: user.id,
+        full_name: name,
+        email: user.email,
+        role: user.role,
+        specialty,
+        verification_status: 'pending',
+        verification_note: verificationNote,
       });
-      onUserUpdated(res.user);
-      setStatusMsg({ type: 'ok', text: 'تم إرسال طلب التوثيق إلى إدارة منصة درب للمراجعة.' });
+      onUserUpdated({
+        ...user,
+        ...updated,
+        verification_status: 'pending',
+        verification_note: verificationNote,
+      });
+      setStatusMsg({ type: 'ok', text: 'تم حفظ طلب التوثيق في Supabase للمراجعة.' });
     } catch (err) {
-      setStatusMsg({ type: 'err', text: err instanceof Error ? err.message : 'تعذر إرسال طلب التوثيق.' });
+      setStatusMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر إرسال طلب التوثيق إلى Supabase.',
+      });
     }
   }
 
@@ -210,7 +245,6 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Main Profile & CV Editor */}
         <form onSubmit={handleSaveProfile} className="lg:col-span-8 space-y-6">
           <div className="darb-card rounded-2xl p-5 sm:p-6 space-y-4">
             <h2 className="text-base font-bold text-[#102C25]">المعلومات الأساسية</h2>
@@ -343,7 +377,6 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
               />
             </div>
 
-            {/* Skills */}
             <div>
               <label className="block text-xs font-medium text-[#77766C] mb-2">المهارات المهنية</label>
               <div className="flex gap-2 mb-2.5">
@@ -388,7 +421,6 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
             </div>
           </div>
 
-          {/* Experience Section */}
           <div className="darb-card rounded-2xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center gap-2">
               <div className="w-8 h-8 rounded-lg bg-[#EEE8DC] text-[#79543B] flex items-center justify-center">
@@ -465,7 +497,6 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
             </div>
           </div>
 
-          {/* Education Section */}
           <div className="darb-card rounded-2xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center gap-2">
               <div className="w-8 h-8 rounded-lg bg-[#EEE8DC] text-[#79543B] flex items-center justify-center">
@@ -540,7 +571,6 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
           </button>
         </form>
 
-        {/* Side Column: CV File Storage + Verification */}
         <div className="lg:col-span-4 space-y-6">
           <div className="darb-card rounded-2xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center gap-2">
@@ -550,23 +580,15 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
               <h2 className="text-base font-bold text-[#102C25]">ملف السيرة الذاتية (CV)</h2>
             </div>
             <p className="text-xs text-[#77766C] leading-relaxed">
-              ارفع سيرتك الذاتية بصيغة PDF أو DOCX (بحد أقصى 5 ميجابايت) لاستخدامها تلقائياً عند التقديم للوظائف.
+              ارفع سيرتك الذاتية بصيغة PDF أو DOCX (بحد أقصى 5 ميجابايت) لحفظ اسمها وبياناتها في Supabase.
             </p>
 
-            {user.cv_file_id ? (
+            {user.cv_file_id || user.cv_filename ? (
               <div className="p-3.5 rounded-xl bg-[#EEE8DC]/70 border border-[#E5DED1] flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-[#102C25] truncate">{user.cv_filename || 'السيرة الذاتية'}</p>
-                  <p className="text-[11px] text-[#173D32] font-medium mt-0.5">محفوظة وجاهزة للتقديم</p>
+                  <p className="text-[11px] text-[#173D32] font-medium mt-0.5">محفوظة في الملف الشخصي</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => downloadProtectedFile(user.cv_file_id, user.cv_filename)}
-                  className="min-h-[40px] px-3 rounded-lg bg-white border border-[#E5DED1] hover:border-[#79543B] text-xs font-medium text-[#4B3428] inline-flex items-center gap-1.5 shrink-0 transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>تنزيل</span>
-                </button>
               </div>
             ) : (
               <div className="p-4 rounded-xl border border-dashed border-[#D8C3A5] bg-[#EEE8DC]/30 text-center text-xs text-[#77766C]">
@@ -576,7 +598,7 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
 
             <label className="w-full h-11 rounded-xl border border-[#173D32] text-[#173D32] hover:bg-[#173D32] hover:text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors">
               <Upload className="w-4 h-4" />
-              <span>{uploadingCv ? 'جاري الرفع...' : user.cv_file_id ? 'تحديث ملف السيرة الذاتية' : 'رفع السيرة الذاتية'}</span>
+              <span>{uploadingCv ? 'جاري الحفظ...' : user.cv_filename ? 'تحديث ملف السيرة الذاتية' : 'رفع السيرة الذاتية'}</span>
               <input
                 type="file"
                 accept=".pdf,.doc,.docx,.txt,.png,.jpg"

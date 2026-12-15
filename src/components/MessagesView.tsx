@@ -1,20 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, MessageSquare, Plus, Send, ShieldCheck, User, X } from 'lucide-react';
-import { apiFetch, getAuthToken } from '../lib/api';
+import { AlertCircle, ArrowRight, MessageSquare, Plus, Send, ShieldCheck, User, X } from 'lucide-react';
 import { formatRelativeTimeAr, formatTimeShortAr, ROLE_LABELS } from '../lib/format';
 import {
-  appendLocalMessage,
   cachePartnerHint,
-  generateContextualReply,
-  getAllAvailableContacts,
-  getLocalMessages,
-  getLocalThreads,
+  getCachedContacts,
+  loadSupabaseConversationForUser,
+  loadSupabaseThreadsForUser,
+  postSupabaseMessageForUser,
+  refreshContactsFromSupabase,
   resolvePartnerSummary,
-  tryFetchSupabaseMessages,
-  trySendSupabaseMessage,
   type PartnerSummary,
 } from '../lib/messaging';
-import { fetchLiveExpertsFromSupabase, isSupabaseConfigured, supabase } from '../lib/supabase';
+import { getSupabaseConfigError, subscribeToSupabaseTable } from '../lib/supabase';
 import type { ChatMessage, MessageThread, UserProfile } from '../types';
 
 interface MessagesViewProps {
@@ -26,154 +23,101 @@ interface MessagesViewProps {
   onRequireAuth: () => void;
 }
 
-type TransportMode = 'api' | 'supabase' | 'local';
-
 export function MessagesView({
   currentUser,
   initialPartnerId,
   initialPartnerHint,
   incomingMessage,
-  onThreadsUpdated,
   onRequireAuth,
 }: MessagesViewProps) {
   const activeUserId = currentUser?.id || 'guest_visitor';
-  const hasApiAuth = Boolean(currentUser && getAuthToken());
+  const activeUserName = currentUser?.name || 'زائر منصة درب';
+  const myAliases = useMemo(
+    () => [activeUserName, activeUserId, currentUser?.email || ''].filter(Boolean),
+    [activeUserName, activeUserId, currentUser?.email]
+  );
 
   const [threads, setThreads] = useState<MessageThread[]>([]);
   const [activePartnerId, setActivePartnerId] = useState<string | null>(initialPartnerId || null);
   const [partner, setPartner] = useState<PartnerSummary | null>(initialPartnerHint || null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [transportMode, setTransportMode] = useState<TransportMode>(hasApiAuth ? 'api' : 'local');
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
-  const [partnerTyping, setPartnerTyping] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [showNewChatPicker, setShowNewChatPicker] = useState(false);
-  const [contacts, setContacts] = useState<PartnerSummary[]>(() => getAllAvailableContacts());
+  const [contacts, setContacts] = useState<PartnerSummary[]>(() => getCachedContacts());
   const bottomRef = useRef<HTMLDivElement | null>(null);
-  const typingTimerRef = useRef<number | null>(null);
 
-  // Enrich contacts with live Supabase or backend experts so user can start new chats anytime
+  const loadContacts = useCallback(async () => {
+    const configErr = getSupabaseConfigError();
+    if (configErr) {
+      setErrorMsg(configErr);
+      setContacts(getCachedContacts());
+      return;
+    }
+    try {
+      const liveContacts = await refreshContactsFromSupabase();
+      setContacts(liveContacts);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'تعذر تحميل جهات الاتصال من Supabase.');
+      setContacts(getCachedContacts());
+    }
+  }, []);
+
   useEffect(() => {
     if (initialPartnerHint) {
       cachePartnerHint(initialPartnerHint);
     }
-    setContacts(getAllAvailableContacts());
-
-    if (isSupabaseConfigured) {
-      fetchLiveExpertsFromSupabase()
-        .then((liveExperts) => {
-          liveExperts.forEach((exp) =>
-            cachePartnerHint({
-              id: exp.id,
-              name: exp.name,
-              role: 'expert',
-              title: exp.title,
-              avatar_url: exp.avatar_url,
-              verified: exp.verified,
-              governorate: exp.governorate,
-            })
-          );
-          setContacts(getAllAvailableContacts());
-        })
-        .catch(() => {
-          // keep built-in & cached contacts
-        });
-    } else {
-      apiFetch<{ experts: UserProfile[] }>('/api/experts')
-        .then((res) => {
-          res.experts.forEach((exp) =>
-            cachePartnerHint({
-              id: exp.id,
-              name: exp.name,
-              role: 'expert',
-              title: exp.title,
-              avatar_url: exp.avatar_url,
-              verified: exp.verified,
-              governorate: exp.governorate,
-            })
-          );
-          setContacts(getAllAvailableContacts());
-        })
-        .catch(() => {
-          // keep built-in & cached contacts
-        });
-    }
-  }, [initialPartnerHint]);
-
-  const mergeThreadsWithLocal = useCallback(
-    (apiThreads: MessageThread[]): MessageThread[] => {
-      const localThreads = getLocalThreads(activeUserId);
-      const map = new Map<string, MessageThread>();
-      for (const t of localThreads) map.set(t.partner_id, t);
-      for (const t of apiThreads) map.set(t.partner_id, t);
-      return Array.from(map.values()).sort(
-        (a, b) => new Date(b.last_message_at).getTime() - new Date(a.last_message_at).getTime()
-      );
-    },
-    [activeUserId]
-  );
+    void loadContacts();
+  }, [initialPartnerHint, loadContacts]);
 
   const loadThreads = useCallback(async () => {
-    if (hasApiAuth && !isSupabaseConfigured) {
-      try {
-        const res = await apiFetch<{ threads: MessageThread[] }>('/api/messages/threads');
-        const merged = mergeThreadsWithLocal(res.threads);
-        setThreads(merged);
-        setActivePartnerId((prev) => prev || initialPartnerId || merged[0]?.partner_id || null);
-        setLoadingThreads(false);
-        return;
-      } catch {
-        // fall back to local threads
-      }
+    const configErr = getSupabaseConfigError();
+    if (configErr) {
+      setErrorMsg(configErr);
+      setThreads([]);
+      setLoadingThreads(false);
+      return;
     }
 
-    const localThreads = getLocalThreads(activeUserId);
-    setThreads(localThreads);
-    setActivePartnerId((prev) => prev || initialPartnerId || localThreads[0]?.partner_id || null);
-    setLoadingThreads(false);
-  }, [hasApiAuth, activeUserId, initialPartnerId, mergeThreadsWithLocal]);
+    try {
+      const supaThreads = await loadSupabaseThreadsForUser(myAliases);
+      setThreads(supaThreads);
+      setActivePartnerId((prev) => prev || initialPartnerId || supaThreads[0]?.partner_id || null);
+      setErrorMsg(null);
+    } catch (err) {
+      setThreads([]);
+      setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة المحادثات من جدول message في Supabase.');
+    } finally {
+      setLoadingThreads(false);
+    }
+  }, [initialPartnerId, myAliases]);
 
   const loadConversation = useCallback(
     async (partnerId: string) => {
+      const configErr = getSupabaseConfigError();
       const hint = partnerId === initialPartnerHint?.id ? initialPartnerHint : null;
-
-      if (hasApiAuth && !isSupabaseConfigured) {
-        try {
-          const res = await apiFetch<{ partner: PartnerSummary; messages: ChatMessage[] }>(
-            `/api/messages/${encodeURIComponent(partnerId)}`
-          );
-          setPartner(res.partner);
-          setMessages(res.messages);
-          setTransportMode('api');
-          setThreads((prev) =>
-            prev.map((t) => (t.partner_id === partnerId ? { ...t, unread_count: 0 } : t))
-          );
-          onThreadsUpdated();
-          return;
-        } catch {
-          // Partner might be from Supabase/demo or API unavailable; fall through seamlessly
-        }
-      }
-
       const resolved = resolvePartnerSummary(partnerId, hint);
       setPartner(resolved);
 
-      if (isSupabaseConfigured && currentUser && currentUser.id !== 'guest_visitor') {
-        const supaMsgs = await tryFetchSupabaseMessages(currentUser.id, partnerId);
-        if (supaMsgs) {
-          setMessages(supaMsgs);
-          setTransportMode('supabase');
-          return;
-        }
+      if (configErr) {
+        setErrorMsg(configErr);
+        setMessages([]);
+        return;
       }
 
-      const localMsgs = getLocalMessages(activeUserId, partnerId);
-      setMessages(localMsgs);
-      setTransportMode('local');
-      setThreads(getLocalThreads(activeUserId));
+      try {
+        const partnerAliases = [resolved?.name || '', partnerId].filter(Boolean);
+        const supaMsgs = await loadSupabaseConversationForUser(myAliases, partnerAliases);
+        setMessages(supaMsgs);
+        setErrorMsg(null);
+      } catch (err) {
+        setMessages([]);
+        setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة الرسائل من جدول message في Supabase.');
+      }
     },
-    [hasApiAuth, activeUserId, currentUser, initialPartnerHint, onThreadsUpdated]
+    [initialPartnerHint, myAliases]
   );
 
   useEffect(() => {
@@ -193,7 +137,6 @@ export function MessagesView({
     }
   }, [activePartnerId, loadConversation]);
 
-  // Handle real-time SSE incoming messages (Express backend)
   useEffect(() => {
     if (!incomingMessage) return;
     const isRelevant =
@@ -204,95 +147,43 @@ export function MessagesView({
     void loadThreads();
   }, [incomingMessage, activePartnerId, loadThreads]);
 
-  // Subscribe to Supabase Realtime messages when active in Supabase mode
+  // Subscribe to Supabase Realtime messages on public.message
   useEffect(() => {
-    if (transportMode !== 'supabase' || !supabase || !currentUser) return;
-    const client = supabase;
-    const channel = client
-      .channel(`chat_${currentUser.id}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
-        const row = payload.new as Record<string, unknown>;
-        const msg: ChatMessage = {
-          id: String(row.id),
-          sender_id: String(row.sender_id),
-          receiver_id: String(row.receiver_id),
-          content: String(row.content || ''),
-          is_read: Boolean(row.is_read),
-          created_at: String(row.created_at || new Date().toISOString()),
-        };
-        if (
-          (msg.sender_id === activePartnerId && msg.receiver_id === currentUser.id) ||
-          (msg.sender_id === currentUser.id && msg.receiver_id === activePartnerId)
-        ) {
-          setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-        }
-      })
-      .subscribe();
-
-    return () => {
-      void client.removeChannel(channel);
+    const refresh = () => {
+      void loadThreads();
+      if (activePartnerId) {
+        void loadConversation(activePartnerId);
+      }
     };
-  }, [transportMode, currentUser, activePartnerId]);
+    const unsubMessage = subscribeToSupabaseTable('message', refresh);
+    return () => {
+      unsubMessage();
+    };
+  }, [activePartnerId, loadConversation, loadThreads]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, partnerTyping]);
-
-  useEffect(() => {
-    return () => {
-      if (typingTimerRef.current) {
-        window.clearTimeout(typingTimerRef.current);
-      }
-    };
-  }, []);
+  }, [messages]);
 
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
     if (!activePartnerId || !draft.trim() || sending) return;
     setSending(true);
+    setErrorMsg(null);
     const text = draft.trim();
     setDraft('');
 
-    const sendLocalWithReply = () => {
-      if (partner) cachePartnerHint(partner);
-      const userMsg = appendLocalMessage(activeUserId, activePartnerId, activeUserId, activePartnerId, text);
-      setMessages((prev) => [...prev, userMsg]);
-      void loadThreads();
-
-      // Provide a helpful immediate response in local/showcase mode when no remote backend peer is online
-      if (partner) {
-        setPartnerTyping(true);
-        if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
-        typingTimerRef.current = window.setTimeout(() => {
-          const replyText = generateContextualReply(partner, text);
-          const replyMsg = appendLocalMessage(activeUserId, activePartnerId, activePartnerId, activeUserId, replyText);
-          setMessages((prev) => [...prev, replyMsg]);
-          setPartnerTyping(false);
-          void loadThreads();
-        }, 650);
-      }
-    };
-
     try {
-      if (transportMode === 'api' && hasApiAuth) {
-        const res = await apiFetch<{ message: ChatMessage }>('/api/messages', {
-          method: 'POST',
-          body: JSON.stringify({ receiver_id: activePartnerId, content: text }),
-        });
-        setMessages((prev) => [...prev, res.message]);
-        void loadThreads();
-      } else if (transportMode === 'supabase' && currentUser) {
-        const supaMsg = await trySendSupabaseMessage(currentUser.id, activePartnerId, text);
-        if (supaMsg) {
-          setMessages((prev) => [...prev, supaMsg]);
-        } else {
-          sendLocalWithReply();
-        }
-      } else {
-        sendLocalWithReply();
-      }
-    } catch {
-      sendLocalWithReply();
+      const sent = await postSupabaseMessageForUser({
+        sender_name: activeUserName,
+        recipient_name: partner?.name || activePartnerId,
+        body: text,
+      });
+      setMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
+      void loadThreads();
+    } catch (err) {
+      setDraft(text);
+      setErrorMsg(err instanceof Error ? err.message : 'تعذر حفظ الرسالة في جدول message داخل Supabase.');
     } finally {
       setSending(false);
     }
@@ -306,8 +197,8 @@ export function MessagesView({
   }
 
   const availableContactsForNewChat = useMemo(
-    () => contacts.filter((c) => c.id !== activeUserId),
-    [contacts, activeUserId]
+    () => contacts.filter((c) => c.id !== activeUserId && c.name !== activeUserName),
+    [contacts, activeUserId, activeUserName]
   );
 
   return (
@@ -324,10 +215,36 @@ export function MessagesView({
             onClick={onRequireAuth}
             className="min-h-[40px] px-4 rounded-xl border border-[#E5DED1] bg-[#EEE8DC]/70 hover:border-[#173D32] text-xs font-semibold text-[#173D32] self-start transition-colors"
           >
-            تسجيل الدخول لمزامنة المحادثات مع حسابك
+            تسجيل الدخول لربط الرسائل بملفك الشخصي
           </button>
         )}
       </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="p-4 rounded-2xl text-xs bg-[#79543B]/10 border border-[#79543B]/35 text-[#4B3428] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-[#79543B] shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">خطأ في الاتصال بجدول message في Supabase</p>
+              <p className="mt-0.5">{errorMsg}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void loadContacts();
+              void loadThreads();
+              if (activePartnerId) void loadConversation(activePartnerId);
+            }}
+            className="min-h-[34px] px-3.5 rounded-xl bg-[#79543B] hover:bg-[#4B3428] text-white text-xs font-semibold shrink-0 self-start sm:self-center transition-colors"
+          >
+            إعادة المحاولة
+          </button>
+        </div>
+      )}
 
       <div className="darb-card rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[540px] max-h-[72vh]">
         {/* Threads Column */}
@@ -351,35 +268,41 @@ export function MessagesView({
           {showNewChatPicker ? (
             <div className="p-3 space-y-2 bg-[#F7F4ED]/60">
               <p className="text-xs font-semibold text-[#4B3428] px-1">اختر خبيراً أو صاحب عمل لبدء المراسلة:</p>
-              <div className="space-y-1.5">
-                {availableContactsForNewChat.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => handleSelectContact(c)}
-                    className="w-full text-right p-3 rounded-xl bg-white border border-[#E5DED1] hover:border-[#173D32] flex items-center gap-3 transition-colors"
-                  >
-                    {c.avatar_url ? (
-                      <img
-                        src={c.avatar_url}
-                        alt={c.name}
-                        referrerPolicy="no-referrer"
-                        className="w-10 h-10 rounded-xl object-cover shrink-0 border border-[#E5DED1]"
-                      />
-                    ) : (
-                      <div className="w-10 h-10 rounded-xl bg-[#EEE8DC] text-[#173D32] flex items-center justify-center shrink-0">
-                        <User className="w-4 h-4" />
+              {availableContactsForNewChat.length === 0 ? (
+                <p className="text-xs text-[#77766C] p-3 text-center">
+                  لا توجد جهات اتصال محملة من Supabase بعد.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {availableContactsForNewChat.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => handleSelectContact(c)}
+                      className="w-full text-right p-3 rounded-xl bg-white border border-[#E5DED1] hover:border-[#173D32] flex items-center gap-3 transition-colors"
+                    >
+                      {c.avatar_url ? (
+                        <img
+                          src={c.avatar_url}
+                          alt={c.name}
+                          referrerPolicy="no-referrer"
+                          className="w-10 h-10 rounded-xl object-cover shrink-0 border border-[#E5DED1]"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-xl bg-[#EEE8DC] text-[#173D32] flex items-center justify-center shrink-0">
+                          <User className="w-4 h-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-[#102C25] truncate">{c.name}</p>
+                        <p className="text-[11px] text-[#79543B] truncate">
+                          {ROLE_LABELS[c.role]} · {c.governorate}
+                        </p>
                       </div>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-[#102C25] truncate">{c.name}</p>
-                      <p className="text-[11px] text-[#79543B] truncate">
-                        {ROLE_LABELS[c.role]} · {c.governorate}
-                      </p>
-                    </div>
-                  </button>
-                ))}
-              </div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           ) : loadingThreads ? (
             <div className="p-4 space-y-3">
@@ -527,7 +450,9 @@ export function MessagesView({
                   </div>
                 ) : (
                   messages.map((m) => {
-                    const isMine = m.sender_id === activeUserId;
+                    const isMine = myAliases.some(
+                      (alias) => alias.trim().toLowerCase() === m.sender_id.trim().toLowerCase()
+                    );
                     return (
                       <div key={m.id} className={`flex ${isMine ? 'justify-start' : 'justify-end'}`}>
                         <div
@@ -550,13 +475,6 @@ export function MessagesView({
                     );
                   })
                 )}
-                {partnerTyping && (
-                  <div className="flex justify-end">
-                    <div className="px-4 py-2 rounded-2xl bg-white border border-[#E5DED1] text-xs text-[#77766C]">
-                      يكتب {partner.name}...
-                    </div>
-                  </div>
-                )}
                 <div ref={bottomRef} />
               </div>
 
@@ -574,7 +492,7 @@ export function MessagesView({
                   className="min-h-[44px] px-4 rounded-xl bg-[#173D32] hover:bg-[#102C25] text-white text-sm font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors"
                 >
                   <Send className="w-4 h-4" />
-                  <span className="hidden sm:inline">إرسال</span>
+                  <span className="hidden sm:inline">{sending ? 'جاري الإرسال...' : 'إرسال'}</span>
                 </button>
               </form>
             </>
@@ -584,7 +502,7 @@ export function MessagesView({
                 <MessageSquare className="w-6 h-6" />
               </div>
               <p className="text-sm font-bold text-[#102C25]">اختر محادثة للعرض أو ابدأ محادثة جديدة</p>
-              <p className="text-xs text-[#77766C] mt-1">ستظهر جميع الرسائل المباشرة مع الخبراء وأصحاب العمل هنا.</p>
+              <p className="text-xs text-[#77766C] mt-1">ستظهر جميع الرسائل المباشرة المحفوظة في Supabase هنا.</p>
             </div>
           )}
         </section>
