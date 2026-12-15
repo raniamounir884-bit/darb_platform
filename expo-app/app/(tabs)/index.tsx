@@ -1,7 +1,8 @@
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { FlatList, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
-import { formatIQD, supabase } from '../../src/lib/supabase';
+import { DEMO_JOBS } from '../../src/lib/demoData';
+import { formatIQD, isSupabaseConfigured, supabase } from '../../src/lib/supabase';
 
 interface JobRow {
   id: string;
@@ -14,17 +15,20 @@ interface JobRow {
 }
 
 export default function HomeScreen() {
-  const [jobs, setJobs] = useState<JobRow[]>([]);
+  const [jobs, setJobs] = useState<JobRow[]>(() => DEMO_JOBS.slice(0, 6));
 
   useEffect(() => {
+    if (!isSupabaseConfigured) return;
     supabase
       .from('jobs')
       .select('id, title, company_name, governorate, work_type, salary_min_iqd, salary_max_iqd')
       .eq('status', 'active')
       .order('created_at', { ascending: false })
       .limit(6)
-      .then(({ data }) => {
-        if (data) setJobs(data);
+      .then(({ data, error }) => {
+        if (!error && data && data.length > 0) {
+          setJobs(data);
+        }
       });
   }, []);
 

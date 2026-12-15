@@ -1,21 +1,56 @@
 import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FlatList, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { formatIQD, supabase } from '../../src/lib/supabase';
+import { DEMO_JOBS, filterDemoJobs } from '../../src/lib/demoData';
+import { formatIQD, isSupabaseConfigured, supabase } from '../../src/lib/supabase';
 
-const GOVERNORATES = ['الكل', 'بغداد', 'البصرة', 'أربيل', 'الموصل', 'النجف'];
+const GOVERNORATES = ['الكل', 'بغداد', 'البصرة', 'أربيل', 'الموصل', 'ذي قار'];
 
 export default function JobsScreen() {
   const [query, setQuery] = useState('');
   const [gov, setGov] = useState('الكل');
-  const [jobs, setJobs] = useState<any[]>([]);
+  const [jobs, setJobs] = useState<any[]>(() => DEMO_JOBS);
+  const hasLiveJobsRef = useRef<boolean | null>(null);
 
   useEffect(() => {
+    const applyDemoFilter = () => {
+      setJobs(filterDemoJobs(DEMO_JOBS, query, gov));
+    };
+
+    if (!isSupabaseConfigured || hasLiveJobsRef.current === false) {
+      applyDemoFilter();
+      return;
+    }
+
     let req = supabase.from('jobs').select('*').eq('status', 'active').order('created_at', { ascending: false });
     if (gov !== 'الكل') req = req.eq('governorate', gov);
     if (query.trim()) req = req.ilike('title', `%${query.trim()}%`);
-    req.then(({ data }) => {
-      if (data) setJobs(data);
+
+    req.then(async ({ data, error }) => {
+      if (error || !data) {
+        applyDemoFilter();
+        return;
+      }
+      if (data.length > 0) {
+        hasLiveJobsRef.current = true;
+        setJobs(data);
+        return;
+      }
+      const hasFilters = Boolean(query.trim() || gov !== 'الكل');
+      if (!hasFilters) {
+        hasLiveJobsRef.current = false;
+        applyDemoFilter();
+        return;
+      }
+      if (hasLiveJobsRef.current === null) {
+        const check = await supabase.from('jobs').select('id').eq('status', 'active').limit(1);
+        hasLiveJobsRef.current = Boolean(!check.error && check.data && check.data.length > 0);
+      }
+      if (hasLiveJobsRef.current === false) {
+        applyDemoFilter();
+      } else {
+        setJobs([]);
+      }
     });
   }, [query, gov]);
 

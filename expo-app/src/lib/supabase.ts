@@ -8,14 +8,19 @@ if (!I18nManager.isRTL) {
   I18nManager.forceRTL(true);
 }
 
-const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || '';
-const supabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
+const rawSupabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || '';
+const rawSupabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
+
+export const isSupabaseConfigured = Boolean(rawSupabaseUrl && rawSupabaseAnonKey);
+
+const supabaseUrl = rawSupabaseUrl || 'https://placeholder.supabase.co';
+const supabaseAnonKey = rawSupabaseAnonKey || 'placeholder-anon-key';
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
     storage: AsyncStorage,
-    autoRefreshToken: true,
-    persistSession: true,
+    autoRefreshToken: isSupabaseConfigured,
+    persistSession: isSupabaseConfigured,
     detectSessionInUrl: false,
   },
 });

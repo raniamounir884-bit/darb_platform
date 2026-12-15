@@ -8,6 +8,7 @@ interface JobDetailPanelProps {
   job: JobListing;
   currentUser: UserProfile | null;
   isModal?: boolean;
+  showcaseMode?: boolean;
   onClose?: () => void;
   onRequireAuth: () => void;
   onToggleSave: (jobId: string) => Promise<void>;
@@ -20,6 +21,7 @@ export function JobDetailPanel({
   job,
   currentUser,
   isModal = false,
+  showcaseMode = false,
   onClose,
   onRequireAuth,
   onToggleSave,
@@ -51,6 +53,12 @@ export function JobDetailPanel({
         reader.onerror = () => reject(new Error('تعذر قراءة الملف.'));
         reader.readAsDataURL(file);
       });
+      if (showcaseMode) {
+        setAttachedFileId(`demo_cv_${Date.now()}`);
+        setAttachedFilename(file.name);
+        setFeedback({ type: 'ok', text: `تم إرفاق السيرة الذاتية: ${file.name}` });
+        return;
+      }
       const res = await apiFetch<{ file_id: string; filename: string }>('/api/files/upload', {
         method: 'POST',
         body: JSON.stringify({
@@ -78,19 +86,28 @@ export function JobDetailPanel({
     setSubmitting(true);
     setFeedback(null);
     try {
-      await apiFetch(`/api/jobs/${job.id}/apply`, {
-        method: 'POST',
-        body: JSON.stringify({
-          cover_note: coverNote,
-          cv_file_id: attachedFileId || currentUser?.cv_file_id || '',
-          cv_filename: attachedFilename || currentUser?.cv_filename || '',
-        }),
-      });
+      if (!showcaseMode) {
+        await apiFetch(`/api/jobs/${job.id}/apply`, {
+          method: 'POST',
+          body: JSON.stringify({
+            cover_note: coverNote,
+            cv_file_id: attachedFileId || currentUser?.cv_file_id || '',
+            cv_filename: attachedFilename || currentUser?.cv_filename || '',
+          }),
+        });
+      }
       onApplied(job.id);
       setShowApplyForm(false);
+      setCoverNote('');
       setFeedback({ type: 'ok', text: 'تم إرسال طلب التوظيف بنجاح إلى صاحب العمل.' });
     } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'تعذر إرسال الطلب.' });
+      if (showcaseMode) {
+        onApplied(job.id);
+        setShowApplyForm(false);
+        setFeedback({ type: 'ok', text: 'تم إرسال طلب التوظيف بنجاح إلى صاحب العمل.' });
+      } else {
+        setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'تعذر إرسال الطلب.' });
+      }
     } finally {
       setSubmitting(false);
     }
@@ -269,13 +286,15 @@ export function JobDetailPanel({
           <button
             type="button"
             onClick={() => {
-              if (!currentUser) {
-                onRequireAuth();
-                return;
-              }
-              if (currentUser.role !== 'job_seeker') {
-                setFeedback({ type: 'err', text: 'التقديم متاح لحسابات الباحثين عن عمل فقط.' });
-                return;
+              if (!showcaseMode) {
+                if (!currentUser) {
+                  onRequireAuth();
+                  return;
+                }
+                if (currentUser.role !== 'job_seeker') {
+                  setFeedback({ type: 'err', text: 'التقديم متاح لحسابات الباحثين عن عمل فقط.' });
+                  return;
+                }
               }
               setShowApplyForm(true);
             }}
@@ -288,7 +307,7 @@ export function JobDetailPanel({
         <button
           type="button"
           onClick={() => {
-            if (!currentUser) {
+            if (!showcaseMode && !currentUser) {
               onRequireAuth();
               return;
             }
@@ -309,7 +328,11 @@ export function JobDetailPanel({
           type="button"
           onClick={() => {
             if (!currentUser) {
-              onRequireAuth();
+              if (showcaseMode) {
+                setFeedback({ type: 'ok', text: `جهة التواصل: ${job.company_name} (${job.governorate})` });
+              } else {
+                onRequireAuth();
+              }
               return;
             }
             onMessageEmployer(job.employer_id);

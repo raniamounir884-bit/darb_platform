@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Calendar, CheckCircle2, Clock, MapPin, MessageSquare, Search, ShieldCheck, Star, User, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { DEMO_EXPERTS, filterDemoExperts } from '../lib/demoData';
 import { CONSULTATION_STATUS_LABELS, formatIQD } from '../lib/format';
 import { IRAQI_GOVERNORATES, JOB_CATEGORIES, type Consultation, type UserProfile } from '../types';
 
@@ -16,9 +17,14 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
   const [governorate, setGovernorate] = useState('الكل');
   const [specialty, setSpecialty] = useState('الكل');
 
-  const [experts, setExperts] = useState<UserProfile[]>([]);
+  const [experts, setExperts] = useState<UserProfile[]>(() => DEMO_EXPERTS);
   const [consultations, setConsultations] = useState<Consultation[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [localConsultations, setLocalConsultations] = useState<Consultation[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const [backendOnline, setBackendOnline] = useState(true);
+  const [usingDemoExperts, setUsingDemoExperts] = useState(false);
+  const hasLiveExpertsRef = useRef<boolean | null>(null);
 
   const [bookingExpert, setBookingExpert] = useState<UserProfile | null>(null);
   const [topic, setTopic] = useState('');
@@ -31,32 +37,66 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
 
   const fetchExperts = useCallback(async () => {
     setLoading(true);
+    const hasFilters = Boolean(query.trim() || governorate !== 'الكل' || specialty !== 'الكل');
+
     try {
       const params = new URLSearchParams();
       if (query.trim()) params.set('q', query.trim());
       if (governorate !== 'الكل') params.set('governorate', governorate);
       if (specialty !== 'الكل') params.set('specialty', specialty);
       const res = await apiFetch<{ experts: UserProfile[] }>(`/api/experts?${params.toString()}`);
-      setExperts(res.experts);
+      setBackendOnline(true);
+
+      if (res.experts.length > 0) {
+        hasLiveExpertsRef.current = true;
+        setUsingDemoExperts(false);
+        setExperts(res.experts);
+      } else if (!hasFilters) {
+        hasLiveExpertsRef.current = false;
+        setUsingDemoExperts(true);
+        setExperts(DEMO_EXPERTS);
+      } else {
+        if (hasLiveExpertsRef.current === null) {
+          try {
+            const unfiltered = await apiFetch<{ experts: UserProfile[] }>('/api/experts');
+            hasLiveExpertsRef.current = unfiltered.experts.length > 0;
+          } catch {
+            hasLiveExpertsRef.current = false;
+          }
+        }
+        if (hasLiveExpertsRef.current === false) {
+          setUsingDemoExperts(true);
+          setExperts(filterDemoExperts(DEMO_EXPERTS, { q: query, governorate, specialty }));
+        } else {
+          setUsingDemoExperts(false);
+          setExperts([]);
+        }
+      }
     } catch {
-      setExperts([]);
+      setBackendOnline(false);
+      setUsingDemoExperts(true);
+      setExperts(filterDemoExperts(DEMO_EXPERTS, { q: query, governorate, specialty }));
     } finally {
       setLoading(false);
     }
   }, [query, governorate, specialty]);
 
   const fetchConsultations = useCallback(async () => {
-    if (!currentUser) return;
+    if (!currentUser || !backendOnline || usingDemoExperts) {
+      setConsultations(localConsultations);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const res = await apiFetch<{ consultations: Consultation[] }>('/api/consultations');
       setConsultations(res.consultations);
     } catch {
-      setConsultations([]);
+      setConsultations(localConsultations);
     } finally {
       setLoading(false);
     }
-  }, [currentUser]);
+  }, [currentUser, backendOnline, usingDemoExperts, localConsultations]);
 
   useEffect(() => {
     if (subTab === 'consultations') {
@@ -66,11 +106,44 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
     }
   }, [subTab, fetchExperts, fetchConsultations]);
 
+  const showcaseMode = usingDemoExperts || !backendOnline || !currentUser;
+
   async function handleBookSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!bookingExpert) return;
     setSubmitting(true);
     setFeedback(null);
+
+    const createLocalBooking = () => {
+      const newConsult: Consultation = {
+        id: `demo_consult_${Date.now()}`,
+        seeker_id: currentUser?.id || 'demo_user',
+        expert_id: bookingExpert.id,
+        expert_name: bookingExpert.name,
+        expert_title: bookingExpert.title,
+        expert_avatar: bookingExpert.avatar_url,
+        topic,
+        scheduled_date: date,
+        scheduled_time: time,
+        notes,
+        fee_iqd: bookingExpert.consultation_fee_iqd,
+        status: 'pending',
+        created_at: new Date().toISOString(),
+      };
+      setLocalConsultations((prev) => [newConsult, ...prev]);
+      setConsultations((prev) => [newConsult, ...prev]);
+      setBookingExpert(null);
+      setTopic('');
+      setNotes('');
+      setFeedback({ type: 'ok', text: 'تم إرسال طلب الاستشارة بنجاح. يمكنك متابعته في تبويب جلساتي.' });
+    };
+
+    if (showcaseMode) {
+      createLocalBooking();
+      setSubmitting(false);
+      return;
+    }
+
     try {
       await apiFetch('/api/consultations', {
         method: 'POST',
@@ -87,13 +160,22 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
       setNotes('');
       setFeedback({ type: 'ok', text: 'تم إرسال طلب الاستشارة بنجاح. يمكنك متابعته في تبويب جلساتي.' });
     } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'تعذر حجز الاستشارة.' });
+      if (!backendOnline || usingDemoExperts) {
+        createLocalBooking();
+      } else {
+        setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'تعذر حجز الاستشارة.' });
+      }
     } finally {
       setSubmitting(false);
     }
   }
 
   async function handleUpdateStatus(id: string, status: 'confirmed' | 'completed' | 'cancelled') {
+    if (showcaseMode) {
+      setLocalConsultations((prev) => prev.map((c) => (c.id === id ? { ...c, status } : c)));
+      setConsultations((prev) => prev.map((c) => (c.id === id ? { ...c, status } : c)));
+      return;
+    }
     try {
       await apiFetch(`/api/consultations/${id}`, {
         method: 'PATCH',
@@ -128,7 +210,7 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
           <button
             type="button"
             onClick={() => {
-              if (!currentUser) {
+              if (!currentUser && backendOnline && !usingDemoExperts) {
                 onRequireAuth();
                 return;
               }
@@ -203,9 +285,20 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
               ))}
             </div>
           ) : experts.length === 0 ? (
-            <div className="darb-card rounded-2xl p-10 text-center">
+            <div className="darb-card rounded-2xl p-10 text-center space-y-3">
               <p className="text-base font-bold text-[#102C25]">لم يتم العثور على خبراء مطابقين</p>
-              <p className="text-sm text-[#77766C] mt-1">جرّب تعديل خيارات التخصص أو المحافظة.</p>
+              <p className="text-sm text-[#77766C]">جرّب تعديل خيارات التخصص أو المحافظة.</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  setGovernorate('الكل');
+                  setSpecialty('الكل');
+                }}
+                className="min-h-[44px] px-5 rounded-xl bg-[#173D32] hover:bg-[#102C25] text-white text-sm font-semibold transition-colors"
+              >
+                عرض جميع الخبراء
+              </button>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -281,7 +374,14 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
                         type="button"
                         onClick={() => {
                           if (!currentUser) {
-                            onRequireAuth();
+                            if (!backendOnline || usingDemoExperts) {
+                              setFeedback({
+                                type: 'ok',
+                                text: `تواصل مهني مع ${expert.name} (${expert.governorate}) — استخدم زر "طلب استشارة" لحجز موعدك مباشرة.`,
+                              });
+                            } else {
+                              onRequireAuth();
+                            }
                             return;
                           }
                           onMessageUser(expert.id);
@@ -294,7 +394,7 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
                       <button
                         type="button"
                         onClick={() => {
-                          if (!currentUser) {
+                          if (!currentUser && backendOnline && !usingDemoExperts) {
                             onRequireAuth();
                             return;
                           }

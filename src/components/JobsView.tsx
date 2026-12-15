@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bookmark, Briefcase, CheckCircle2, MapPin, Search, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { DEMO_JOBS, filterDemoJobs } from '../lib/demoData';
 import {
   APPLICATION_STATUS_LABELS,
   formatRelativeTimeAr,
@@ -39,14 +40,66 @@ export function JobsView({
   const [minSalary, setMinSalary] = useState('0');
   const [showFilters, setShowFilters] = useState(false);
 
-  const [jobs, setJobs] = useState<JobListing[]>([]);
+  const [jobs, setJobs] = useState<JobListing[]>(() => DEMO_JOBS);
   const [applications, setApplications] = useState<JobApplication[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedJob, setSelectedJob] = useState<JobListing | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [selectedJob, setSelectedJob] = useState<JobListing | null>(() => {
+    if (initialJobId) {
+      return DEMO_JOBS.find((j) => j.id === initialJobId) || DEMO_JOBS[0] || null;
+    }
+    return DEMO_JOBS[0] || null;
+  });
   const [mobileModalOpen, setMobileModalOpen] = useState(false);
+
+  const [backendOnline, setBackendOnline] = useState(true);
+  const [usingDemoJobs, setUsingDemoJobs] = useState(false);
+  const [localSavedIds, setLocalSavedIds] = useState<Set<string>>(() => new Set());
+  const [localAppliedIds, setLocalAppliedIds] = useState<Set<string>>(() => new Set());
+  const hasLiveJobsRef = useRef<boolean | null>(null);
+
+  const getFilteredDemoJobs = useCallback(
+    (savedSet: Set<string>, appliedSet: Set<string>) =>
+      filterDemoJobs(DEMO_JOBS, {
+        q: query,
+        governorate,
+        workType,
+        category,
+        minSalary: Number(minSalary) || 0,
+        savedOnly: subTab === 'saved',
+        savedIds: savedSet,
+        appliedIds: appliedSet,
+      }),
+    [query, governorate, workType, category, minSalary, subTab]
+  );
+
+  const syncSelectedJob = useCallback(
+    (list: JobListing[]) => {
+      setSelectedJob((prev) => {
+        if (initialJobId) {
+          const match = list.find((j) => j.id === initialJobId);
+          if (match) return match;
+        }
+        if (prev) {
+          const updated = list.find((j) => j.id === prev.id);
+          if (updated) return updated;
+        }
+        return list[0] || null;
+      });
+    },
+    [initialJobId]
+  );
 
   const fetchJobs = useCallback(async () => {
     setLoading(true);
+    const hasFilters = Boolean(
+      query.trim() ||
+        governorate !== 'الكل' ||
+        workType !== 'الكل' ||
+        category !== 'الكل' ||
+        Number(minSalary) > 0 ||
+        subTab === 'saved'
+    );
+
     try {
       const params = new URLSearchParams();
       if (query.trim()) params.set('q', query.trim());
@@ -57,27 +110,71 @@ export function JobsView({
       if (subTab === 'saved') params.set('saved_only', 'true');
 
       const data = await apiFetch<{ jobs: JobListing[] }>(`/api/jobs?${params.toString()}`);
-      setJobs(data.jobs);
-      setSelectedJob((prev) => {
-        if (initialJobId) {
-          const match = data.jobs.find((j) => j.id === initialJobId);
-          if (match) return match;
+      setBackendOnline(true);
+
+      if (data.jobs.length > 0) {
+        hasLiveJobsRef.current = true;
+        setUsingDemoJobs(false);
+        setJobs(data.jobs);
+        syncSelectedJob(data.jobs);
+      } else if (!hasFilters) {
+        hasLiveJobsRef.current = false;
+        setUsingDemoJobs(true);
+        const fallback = getFilteredDemoJobs(localSavedIds, localAppliedIds);
+        setJobs(fallback);
+        syncSelectedJob(fallback);
+      } else {
+        if (hasLiveJobsRef.current === null) {
+          try {
+            const unfiltered = await apiFetch<{ jobs: JobListing[] }>('/api/jobs');
+            hasLiveJobsRef.current = unfiltered.jobs.length > 0;
+          } catch {
+            hasLiveJobsRef.current = false;
+          }
         }
-        if (prev) {
-          const updated = data.jobs.find((j) => j.id === prev.id);
-          if (updated) return updated;
+        if (hasLiveJobsRef.current === false) {
+          setUsingDemoJobs(true);
+          const fallback = getFilteredDemoJobs(localSavedIds, localAppliedIds);
+          setJobs(fallback);
+          syncSelectedJob(fallback);
+        } else {
+          setUsingDemoJobs(false);
+          setJobs([]);
+          syncSelectedJob([]);
         }
-        return data.jobs[0] || null;
-      });
+      }
     } catch {
-      // handled cleanly via empty state
+      setBackendOnline(false);
+      setUsingDemoJobs(true);
+      const fallback = getFilteredDemoJobs(localSavedIds, localAppliedIds);
+      setJobs(fallback);
+      syncSelectedJob(fallback);
     } finally {
       setLoading(false);
     }
-  }, [query, governorate, workType, category, minSalary, subTab, initialJobId]);
+  }, [query, governorate, workType, category, minSalary, subTab, getFilteredDemoJobs, localSavedIds, localAppliedIds, syncSelectedJob]);
 
   const fetchApplications = useCallback(async () => {
-    if (!currentUser) return;
+    if (!currentUser || !backendOnline || usingDemoJobs) {
+      const localApps: JobApplication[] = DEMO_JOBS.filter((j) => localAppliedIds.has(j.id)).map((j) => ({
+        id: `demo_app_${j.id}`,
+        job_id: j.id,
+        job_title: j.title,
+        company_name: j.company_name,
+        governorate: j.governorate,
+        salary_min_iqd: j.salary_min_iqd,
+        salary_max_iqd: j.salary_max_iqd,
+        applicant_id: currentUser?.id || 'demo_user',
+        cover_note: '',
+        cv_file_id: '',
+        cv_filename: '',
+        status: 'pending',
+        created_at: new Date().toISOString(),
+      }));
+      setApplications(localApps);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const data = await apiFetch<{ applications: JobApplication[] }>('/api/applications/mine');
@@ -87,7 +184,7 @@ export function JobsView({
     } finally {
       setLoading(false);
     }
-  }, [currentUser]);
+  }, [currentUser, backendOnline, usingDemoJobs, localAppliedIds]);
 
   useEffect(() => {
     if (subTab === 'applications') {
@@ -103,7 +200,28 @@ export function JobsView({
     }
   }, [initialJobId]);
 
+  function toggleLocalSave(jobId: string) {
+    setLocalSavedIds((prev) => {
+      const next = new Set(prev);
+      const nowSaved = !next.has(jobId);
+      if (nowSaved) next.add(jobId);
+      else next.delete(jobId);
+
+      setJobs((curr) =>
+        curr
+          .map((j) => (j.id === jobId ? { ...j, is_saved: nowSaved } : j))
+          .filter((j) => (subTab === 'saved' ? j.is_saved : true))
+      );
+      setSelectedJob((curr) => (curr && curr.id === jobId ? { ...curr, is_saved: nowSaved } : curr));
+      return next;
+    });
+  }
+
   async function handleToggleSave(jobId: string) {
+    if (usingDemoJobs || !backendOnline) {
+      toggleLocalSave(jobId);
+      return;
+    }
     if (!currentUser) {
       onRequireAuth();
       return;
@@ -117,11 +235,12 @@ export function JobsView({
       );
       setSelectedJob((prev) => (prev && prev.id === jobId ? { ...prev, is_saved: res.saved } : prev));
     } catch {
-      // ignore
+      toggleLocalSave(jobId);
     }
   }
 
   function handleApplied(jobId: string) {
+    setLocalAppliedIds((prev) => new Set(prev).add(jobId));
     setJobs((prev) =>
       prev.map((j) =>
         j.id === jobId ? { ...j, has_applied: true, applicants_count: (j.applicants_count || 0) + 1 } : j
@@ -133,6 +252,8 @@ export function JobsView({
         : prev
     );
   }
+
+  const showcaseMode = usingDemoJobs || !backendOnline || !currentUser;
 
   return (
     <div className="space-y-6">
@@ -158,7 +279,7 @@ export function JobsView({
           <button
             type="button"
             onClick={() => {
-              if (!currentUser) {
+              if (!currentUser && backendOnline && !usingDemoJobs) {
                 onRequireAuth();
                 return;
               }
@@ -173,7 +294,7 @@ export function JobsView({
           <button
             type="button"
             onClick={() => {
-              if (!currentUser) {
+              if (!currentUser && backendOnline && !usingDemoJobs) {
                 onRequireAuth();
                 return;
               }
@@ -408,6 +529,7 @@ export function JobsView({
                   <JobDetailPanel
                     job={selectedJob}
                     currentUser={currentUser}
+                    showcaseMode={showcaseMode}
                     onRequireAuth={onRequireAuth}
                     onToggleSave={handleToggleSave}
                     onApplied={handleApplied}
@@ -426,6 +548,7 @@ export function JobsView({
                 job={selectedJob}
                 currentUser={currentUser}
                 isModal
+                showcaseMode={showcaseMode}
                 onClose={() => setMobileModalOpen(false)}
                 onRequireAuth={onRequireAuth}
                 onToggleSave={handleToggleSave}

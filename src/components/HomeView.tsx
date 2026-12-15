@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, Briefcase, MapPin, ShieldCheck, Star, UserCheck } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { DEMO_EXPERTS, DEMO_HIGHLIGHTS, DEMO_JOBS } from '../lib/demoData';
 import { formatIQD, formatRelativeTimeAr, formatSalaryRangeIQD } from '../lib/format';
 import type { JobListing, UserProfile } from '../types';
 
@@ -12,21 +13,37 @@ interface HomeViewProps {
 }
 
 export function HomeView({ currentUser, onNavigateTab, onSelectJob, onOpenAuth }: HomeViewProps) {
-  const [highlights, setHighlights] = useState({ jobsCount: 0, expertsCount: 0, employersCount: 0 });
-  const [featuredJobs, setFeaturedJobs] = useState<JobListing[]>([]);
-  const [featuredExperts, setFeaturedExperts] = useState<UserProfile[]>([]);
+  const [highlights, setHighlights] = useState(DEMO_HIGHLIGHTS);
+  const [featuredJobs, setFeaturedJobs] = useState<JobListing[]>(() => DEMO_JOBS.slice(0, 4));
+  const [featuredExperts, setFeaturedExperts] = useState<UserProfile[]>(() => DEMO_EXPERTS.slice(0, 3));
   const [heroImgError, setHeroImgError] = useState(false);
   const [onboardingStep, setOnboardingStep] = useState(0);
 
   useEffect(() => {
     apiFetch<{ jobsCount: number; expertsCount: number; employersCount: number }>('/api/public/highlights')
-      .then(setHighlights)
+      .then((res) => {
+        if (res.jobsCount > 0 || res.expertsCount > 0 || res.employersCount > 0) {
+          setHighlights({
+            jobsCount: res.jobsCount > 0 ? res.jobsCount : DEMO_HIGHLIGHTS.jobsCount,
+            expertsCount: res.expertsCount > 0 ? res.expertsCount : DEMO_HIGHLIGHTS.expertsCount,
+            employersCount: res.employersCount > 0 ? res.employersCount : DEMO_HIGHLIGHTS.employersCount,
+          });
+        }
+      })
       .catch(() => {});
     apiFetch<{ jobs: JobListing[] }>('/api/jobs')
-      .then((res) => setFeaturedJobs(res.jobs.slice(0, 4)))
+      .then((res) => {
+        if (res.jobs && res.jobs.length > 0) {
+          setFeaturedJobs(res.jobs.slice(0, 4));
+        }
+      })
       .catch(() => {});
     apiFetch<{ experts: UserProfile[] }>('/api/experts')
-      .then((res) => setFeaturedExperts(res.experts.slice(0, 3)))
+      .then((res) => {
+        if (res.experts && res.experts.length > 0) {
+          setFeaturedExperts(res.experts.slice(0, 3));
+        }
+      })
       .catch(() => {});
   }, []);
 
