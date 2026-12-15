@@ -1,4 +1,4 @@
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { DEMO_JOBS } from '../../src/lib/demoData';
@@ -103,6 +103,21 @@ export default function JobDetailScreen() {
           <Pressable style={styles.secondaryBtn} onPress={saveJob}>
             <Text style={styles.secondaryText}>حفظ</Text>
           </Pressable>
+          <Pressable
+            style={styles.messageBtn}
+            onPress={() =>
+              router.push({
+                pathname: '/(tabs)/messages',
+                params: {
+                  partnerId: job.employer_id,
+                  partnerName: job.company_name,
+                  partnerTitle: job.title,
+                },
+              })
+            }
+          >
+            <Text style={styles.messageText}>مراسلة</Text>
+          </Pressable>
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -125,4 +140,6 @@ const styles = StyleSheet.create({
   primaryText: { color: '#FFFFFF', fontWeight: '700', fontSize: 15 },
   secondaryBtn: { flex: 1, height: 48, borderRadius: 12, borderWidth: 1, borderColor: '#79543B', backgroundColor: '#EEE8DC', alignItems: 'center', justifyContent: 'center' },
   secondaryText: { color: '#4B3428', fontWeight: '700', fontSize: 15 },
+  messageBtn: { flex: 1, height: 48, borderRadius: 12, backgroundColor: '#79543B', alignItems: 'center', justifyContent: 'center' },
+  messageText: { color: '#FFFFFF', fontWeight: '700', fontSize: 15 },
 });

@@ -21,12 +21,13 @@ import {
   type UserProfile,
 } from '../types';
 import { JobDetailPanel } from './JobDetailModal';
+import type { PartnerSummary } from '../lib/messaging';
 
 interface JobsViewProps {
   currentUser: UserProfile | null;
   initialJobId?: string | null;
   onRequireAuth: () => void;
-  onMessageEmployer: (employerId: string) => void;
+  onMessageEmployer: (employerId: string, partnerHint?: PartnerSummary) => void;
   onUserUpdated: (user: UserProfile) => void;
 }
 

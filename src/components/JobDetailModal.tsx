@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Bookmark, CheckCircle2, FileText, MapPin, MessageSquare, Send, ShieldCheck, Upload, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatRelativeTimeAr, formatSalaryRangeIQD } from '../lib/format';
+import type { PartnerSummary } from '../lib/messaging';
 import type { JobListing, UserProfile } from '../types';
 
 interface JobDetailPanelProps {
@@ -13,7 +14,7 @@ interface JobDetailPanelProps {
   onRequireAuth: () => void;
   onToggleSave: (jobId: string) => Promise<void>;
   onApplied: (jobId: string) => void;
-  onMessageEmployer: (employerId: string) => void;
+  onMessageEmployer: (employerId: string, partnerHint?: PartnerSummary) => void;
   onUserUpdated: (user: UserProfile) => void;
 }
 
@@ -327,15 +328,18 @@ export function JobDetailPanel({
         <button
           type="button"
           onClick={() => {
-            if (!currentUser) {
-              if (showcaseMode) {
-                setFeedback({ type: 'ok', text: `جهة التواصل: ${job.company_name} (${job.governorate})` });
-              } else {
-                onRequireAuth();
-              }
-              return;
+            if (isModal && onClose) {
+              onClose();
             }
-            onMessageEmployer(job.employer_id);
+            onMessageEmployer(job.employer_id, {
+              id: job.employer_id,
+              name: job.company_name,
+              role: 'employer',
+              title: `صاحب عمل · ${job.title}`,
+              avatar_url: '',
+              verified: Boolean(job.company_verified),
+              governorate: job.governorate,
+            });
           }}
           className="min-h-[48px] min-w-[48px] px-3.5 rounded-xl border border-[#79543B] bg-[#79543B] hover:bg-[#4B3428] text-white flex items-center justify-center gap-1.5 text-sm font-medium transition-colors"
           aria-label="مراسلة صاحب العمل"

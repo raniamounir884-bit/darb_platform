@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, FlatList, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { DEMO_EXPERTS, filterDemoExperts } from '../../src/lib/demoData';
@@ -256,6 +257,17 @@ export default function ExpertsScreen() {
                   {hasExhaustedFree ? `استشارة مدفوعة (${formatIQD(item.consultation_fee_iqd)})` : 'طلب استشارة مجانية'}
                 </Text>
               </Pressable>
+              <Pressable
+                style={styles.btnOutline}
+                onPress={() =>
+                  router.push({
+                    pathname: '/(tabs)/messages',
+                    params: { partnerId: item.id, partnerName: item.name, partnerTitle: item.title },
+                  })
+                }
+              >
+                <Text style={styles.btnOutlineText}>مراسلة</Text>
+              </Pressable>
             </View>
           </View>
         )}
@@ -294,4 +306,6 @@ const styles = StyleSheet.create({
   btnSecondary: { flex: 1, paddingHorizontal: 12, minHeight: 44, borderRadius: 12, backgroundColor: '#79543B', justifyContent: 'center', alignItems: 'center' },
   btnPaidConsult: { backgroundColor: '#4B3428' },
   btnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  btnOutline: { paddingHorizontal: 14, minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: '#E5DED1', backgroundColor: '#EEE8DC', justifyContent: 'center', alignItems: 'center' },
+  btnOutlineText: { color: '#4B3428', fontSize: 12, fontWeight: '700' },
 });

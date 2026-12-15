@@ -21,6 +21,7 @@ import { NotificationsView } from './components/NotificationsView';
 import { ProfileView } from './components/ProfileView';
 import { apiFetch, setAuthToken } from './lib/api';
 import { ROLE_LABELS } from './lib/format';
+import { cachePartnerHint, type PartnerSummary } from './lib/messaging';
 import type { AppNotification, ChatMessage, UserProfile } from './types';
 
 type ActiveTab =
@@ -41,6 +42,7 @@ export default function App() {
 
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [chatPartnerId, setChatPartnerId] = useState<string | null>(null);
+  const [chatPartnerHint, setChatPartnerHint] = useState<PartnerSummary | null>(null);
   const [incomingMessage, setIncomingMessage] = useState<ChatMessage | null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
 
@@ -119,10 +121,12 @@ export default function App() {
     setAuthModalOpen(true);
   }
 
-  function handleMessageUser(partnerId: string) {
-    if (!currentUser) {
-      openAuth('login');
-      return;
+  function handleMessageUser(partnerId: string, partnerHint?: PartnerSummary) {
+    if (partnerHint) {
+      cachePartnerHint(partnerHint);
+      setChatPartnerHint(partnerHint);
+    } else {
+      setChatPartnerHint(null);
     }
     setChatPartnerId(partnerId);
     setActiveTab('messages');
@@ -146,9 +150,7 @@ export default function App() {
     ...(currentUser?.role === 'admin'
       ? [{ id: 'admin' as ActiveTab, label: 'الإدارة', icon: ShieldCheck, requiresAuth: true }]
       : []),
-    ...(currentUser
-      ? [{ id: 'messages' as ActiveTab, label: 'الرسائل', icon: MessageSquare, requiresAuth: true }]
-      : []),
+    { id: 'messages' as ActiveTab, label: 'الرسائل', icon: MessageSquare },
   ];
 
   // Mobile bottom nav capped at 5 destinations
@@ -179,7 +181,7 @@ export default function App() {
           },
           { id: 'profile' as ActiveTab, label: 'حسابي', icon: User },
         ]
-      : []),
+      : [{ id: 'messages' as ActiveTab, label: 'الرسائل', icon: MessageSquare }]),
   ];
 
   return (
@@ -312,12 +314,14 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'messages' && currentUser && (
+        {activeTab === 'messages' && (
           <MessagesView
             currentUser={currentUser}
             initialPartnerId={chatPartnerId}
+            initialPartnerHint={chatPartnerHint}
             incomingMessage={incomingMessage}
             onThreadsUpdated={loadNotifications}
+            onRequireAuth={() => openAuth('login')}
           />
         )}
 
@@ -367,7 +371,7 @@ export default function App() {
       >
         <div
           className={`grid h-16 items-center ${
-            mobileBottomNav.length === 5 ? 'grid-cols-5' : 'grid-cols-3'
+            mobileBottomNav.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
           }`}
         >
           {mobileBottomNav.map((item) => {

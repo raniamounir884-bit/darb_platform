@@ -16,10 +16,11 @@ import {
   type UserProfile,
   type WorkType,
 } from '../types';
+import type { PartnerSummary } from '../lib/messaging';
 
 interface EmployerDashboardProps {
   currentUser: UserProfile;
-  onMessageApplicant: (applicantId: string) => void;
+  onMessageApplicant: (applicantId: string, partnerHint?: PartnerSummary) => void;
 }
 
 export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerDashboardProps) {
@@ -344,7 +345,17 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
                       )}
                       <button
                         type="button"
-                        onClick={() => onMessageApplicant(app.applicant_id)}
+                        onClick={() =>
+                          onMessageApplicant(app.applicant_id, {
+                            id: app.applicant_id,
+                            name: app.applicant_name || 'متقدم للوظيفة',
+                            role: 'job_seeker',
+                            title: app.applicant_title || app.job_title || 'باحث عن عمل',
+                            avatar_url: '',
+                            verified: false,
+                            governorate: app.applicant_governorate || 'العراق',
+                          })
+                        }
                         className="min-h-[40px] px-3.5 rounded-xl border border-[#79543B] bg-[#EEE8DC]/60 hover:bg-[#79543B] hover:text-white text-xs font-semibold text-[#4B3428] inline-flex items-center gap-1.5 transition-colors"
                       >
                         <MessageSquare className="w-3.5 h-3.5" />

@@ -21,11 +21,12 @@ import {
   subscribeToSupabaseTable,
 } from '../lib/supabase';
 import { IRAQI_GOVERNORATES, JOB_CATEGORIES, type Consultation, type UserProfile } from '../types';
+import type { PartnerSummary } from '../lib/messaging';
 
 interface ExpertsViewProps {
   currentUser: UserProfile | null;
   onRequireAuth: () => void;
-  onMessageUser: (userId: string) => void;
+  onMessageUser: (userId: string, partnerHint?: PartnerSummary) => void;
 }
 
 const MAX_FREE_CONSULTATIONS = 4;
@@ -643,18 +644,15 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
                       <button
                         type="button"
                         onClick={() => {
-                          if (!currentUser) {
-                            if (!backendOnline || usingDemoExperts) {
-                              setFeedback({
-                                type: 'ok',
-                                text: `تواصل مهني مع ${expert.name} (${expert.governorate}) — يمكنك طلب استشارة مجانية أو التسجيل في الكورس مباشرة.`,
-                              });
-                            } else {
-                              onRequireAuth();
-                            }
-                            return;
-                          }
-                          onMessageUser(expert.id);
+                          onMessageUser(expert.id, {
+                            id: expert.id,
+                            name: expert.name,
+                            role: 'expert',
+                            title: expert.title,
+                            avatar_url: expert.avatar_url,
+                            verified: expert.verified,
+                            governorate: expert.governorate,
+                          });
                         }}
                         className="min-h-[44px] px-3.5 rounded-xl border border-[#E5DED1] bg-[#EEE8DC]/60 hover:border-[#79543B] hover:bg-[#EEE8DC] text-xs font-semibold text-[#4B3428] inline-flex items-center justify-center gap-1.5 transition-colors"
                       >
@@ -769,7 +767,21 @@ export function ExpertsView({ currentUser, onRequireAuth, onMessageUser }: Exper
 
                     <button
                       type="button"
-                      onClick={() => onMessageUser(partnerId)}
+                      onClick={() =>
+                        onMessageUser(partnerId, {
+                          id: partnerId,
+                          name: isExpertViewing
+                            ? c.seeker_name || 'مستفيد'
+                            : c.expert_name || 'خبير مهني',
+                          role: isExpertViewing ? 'job_seeker' : 'expert',
+                          title: isExpertViewing
+                            ? c.seeker_title || 'باحث عن عمل'
+                            : c.expert_title || 'مستشار مهني',
+                          avatar_url: isExpertViewing ? '' : c.expert_avatar || '',
+                          verified: !isExpertViewing,
+                          governorate: 'العراق',
+                        })
+                      }
                       className="min-h-[40px] px-3 rounded-xl border border-[#E5DED1] bg-white hover:border-[#79543B] text-xs font-medium text-[#4B3428] inline-flex items-center gap-1 transition-colors"
                     >
                       <MessageSquare className="w-3.5 h-3.5" />
