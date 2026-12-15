@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "درب - DARB",
+    "slug": "darb-iraq-career",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "darb",
+    "userInterfaceStyle": "light",
+    "supportsTablet": true,
+    "extra": {
+      "supportsRTL": true
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "iq.darb.career"
+    },
+    "android": {
+      "package": "iq.darb.career"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-localization",
+        {
+          "supportsRTL": true
+        }
+      ]
+    ]
+  }
+}

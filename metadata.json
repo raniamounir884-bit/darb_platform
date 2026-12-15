@@ -1,0 +1,6 @@
+{
+  "name": "DARB | درب — منصة المسار المهني في العراق",
+  "description": "منصة درب المهنية العراقية التي تربط الباحثين عن عمل بأصحاب العمل والخبراء المهنيين مع دعم كامل للغة العربية والعملة العراقية (د.ع).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
