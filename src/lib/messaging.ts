@@ -1,8 +1,6 @@
 import {
   fetchAllProfilesFromSupabase,
   fetchConversationFromSupabase,
-  fetchLiveExpertsFromSupabase,
-  fetchLiveJobsFromSupabase,
   fetchThreadsFromSupabase,
   sendMessageInSupabase,
 } from './supabase';
@@ -18,7 +16,7 @@ export interface PartnerSummary {
   governorate: string;
 }
 
-// In-memory directory populated strictly from live Supabase queries and active UI selections
+// In-memory directory populated strictly from live Supabase public.profiles and active UI selections
 const memoryPartnerCache = new Map<string, PartnerSummary>();
 
 export function cachePartnerHint(partner: PartnerSummary): void {
@@ -31,72 +29,18 @@ export function getCachedContacts(): PartnerSummary[] {
 }
 
 export async function refreshContactsFromSupabase(): Promise<PartnerSummary[]> {
-  const [profilesRes, expertsRes, jobsRes] = await Promise.allSettled([
-    fetchAllProfilesFromSupabase(),
-    fetchLiveExpertsFromSupabase(),
-    fetchLiveJobsFromSupabase(),
-  ]);
-
-  let anySucceeded = false;
-  let firstError: string | null = null;
-
-  if (profilesRes.status === 'fulfilled') {
-    anySucceeded = true;
-    for (const p of profilesRes.value) {
-      cachePartnerHint({
-        id: p.id,
-        name: p.name,
-        role: p.role,
-        title: p.title || p.specialty,
-        avatar_url: p.avatar_url,
-        verified: p.verified,
-        governorate: p.governorate,
-      });
-    }
-  } else if (profilesRes.reason instanceof Error) {
-    firstError = profilesRes.reason.message;
+  const profiles = await fetchAllProfilesFromSupabase();
+  for (const p of profiles) {
+    cachePartnerHint({
+      id: p.id,
+      name: p.name,
+      role: p.role,
+      title: p.title || p.specialty,
+      avatar_url: p.avatar_url,
+      verified: p.verified,
+      governorate: p.governorate,
+    });
   }
-
-  if (expertsRes.status === 'fulfilled') {
-    anySucceeded = true;
-    for (const exp of expertsRes.value) {
-      cachePartnerHint({
-        id: exp.id,
-        name: exp.name,
-        role: 'expert',
-        title: exp.title,
-        avatar_url: exp.avatar_url,
-        verified: exp.verified,
-        governorate: exp.governorate,
-      });
-    }
-  } else if (!firstError && expertsRes.reason instanceof Error) {
-    firstError = expertsRes.reason.message;
-  }
-
-  if (jobsRes.status === 'fulfilled') {
-    anySucceeded = true;
-    for (const job of jobsRes.value) {
-      if (!memoryPartnerCache.has(job.employer_id)) {
-        cachePartnerHint({
-          id: job.employer_id,
-          name: job.company_name,
-          role: 'employer',
-          title: `صاحب عمل · ${job.category}`,
-          avatar_url: '',
-          verified: Boolean(job.company_verified),
-          governorate: job.governorate,
-        });
-      }
-    }
-  } else if (!firstError && jobsRes.reason instanceof Error) {
-    firstError = jobsRes.reason.message;
-  }
-
-  if (!anySucceeded && firstError) {
-    throw new Error(firstError);
-  }
-
   return getCachedContacts();
 }
 

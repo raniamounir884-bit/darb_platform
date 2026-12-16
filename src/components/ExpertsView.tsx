@@ -89,6 +89,7 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
       const liveExperts = await fetchLiveExpertsFromSupabase();
       setSourceExperts(liveExperts);
     } catch (err) {
+      console.error('[DARB ExpertsView] Failed to fetch experts from profiles:', err);
       setSourceExperts([]);
       setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة الخبراء من Supabase.');
     } finally {
@@ -109,6 +110,7 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
       setConsultations(res.bookings);
       persistFreeCount(res.freeUsed);
     } catch (err) {
+      console.error('[DARB ExpertsView] Failed to fetch bookings:', err);
       setConsultations([]);
       setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة الحجوزات من Supabase.');
     }
@@ -131,7 +133,7 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
       void fetchSupabaseExperts();
     }
 
-    const unsubExperts = subscribeToSupabaseTable('experts', () => {
+    const unsubProfiles = subscribeToSupabaseTable('profiles', () => {
       void fetchSupabaseExperts();
     });
     const onFocus = () => {
@@ -144,7 +146,7 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
 
     return () => {
       unsubBookings();
-      unsubExperts();
+      unsubProfiles();
       window.removeEventListener('focus', onFocus);
     };
   }, [subTab, fetchSupabaseExperts, fetchSupabaseBookings]);
@@ -393,7 +395,7 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
             <div className="darb-card rounded-2xl p-10 text-center space-y-3">
               <p className="text-base font-bold text-[#102C25]">لم يتم العثور على خبراء مطابقين</p>
               <p className="text-sm text-[#77766C]">
-                تأكد من وجود صفوف في جدول experts داخل Supabase أو جرّب تعديل خيارات التخصص والمحافظة.
+                تأكد من وجود حسابات خبراء (role = expert) في جدول profiles داخل Supabase أو جرّب تعديل خيارات التخصص والمحافظة.
               </p>
               <button
                 type="button"

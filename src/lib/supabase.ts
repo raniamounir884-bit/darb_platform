@@ -13,14 +13,63 @@ import type {
 
 export const DEFAULT_SUPABASE_URL = 'https://vdimekmfwnqmlbrqstug.supabase.co';
 
-const supabaseUrl = String(import.meta.env.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL).trim();
-const supabaseAnonKey = String(import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+export function sanitizeSupabaseUrl(raw: unknown): string {
+  const str = String(raw ?? '').trim();
+  if (!str) return DEFAULT_SUPABASE_URL;
+
+  // Handle Markdown link syntax: [label](https://...)
+  const mdMatch = str.match(/\]\((https?:\/\/[^)\s]+)\)/i);
+  let candidate = mdMatch ? mdMatch[1] : str;
+
+  // Remove surrounding quotes, brackets, parentheses, angle brackets, and whitespace
+  candidate = candidate
+    .trim()
+    .replace(/^[\s"'`[\]()<>]+|[\s"'`[\]()<>]+$/g, '')
+    .trim();
+
+  if (!/^https?:\/\//i.test(candidate)) {
+    const urlMatch = candidate.match(/https?:\/\/[^\s"'`[\]()<>]+/i);
+    if (urlMatch) {
+      candidate = urlMatch[0];
+    }
+  }
+
+  candidate = candidate.replace(/\/+$/, '');
+
+  if (!candidate || candidate.includes('MY_SUPABASE')) {
+    return DEFAULT_SUPABASE_URL;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.origin;
+    }
+  } catch {
+    // Fall back to default URL
+  }
+
+  console.warn(
+    '[DARB Supabase] Invalid VITE_SUPABASE_URL value detected; using fallback URL:',
+    DEFAULT_SUPABASE_URL
+  );
+  return DEFAULT_SUPABASE_URL;
+}
+
+export function sanitizeSupabaseKey(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/^[\s"'`[\]()<>]+|[\s"'`[\]()<>]+$/g, '')
+    .trim();
+}
+
+const supabaseUrl = sanitizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL);
+const supabaseAnonKey = sanitizeSupabaseKey(import.meta.env.VITE_SUPABASE_ANON_KEY);
 
 export const isSupabaseConfigured = Boolean(
   supabaseUrl &&
     supabaseAnonKey &&
     /^https?:\/\//i.test(supabaseUrl) &&
-    !supabaseUrl.includes('MY_SUPABASE') &&
     !supabaseAnonKey.includes('MY_SUPABASE') &&
     !supabaseAnonKey.includes('your_key_here') &&
     !supabaseAnonKey.includes('الصقي') &&
@@ -29,10 +78,14 @@ export const isSupabaseConfigured = Boolean(
 
 export function getSupabaseConfigError(): string | null {
   if (isSupabaseConfigured && supabase) return null;
-  if (!supabaseUrl || !/^https?:\/\//i.test(supabaseUrl)) {
-    return 'رابط Supabase (VITE_SUPABASE_URL) غير مضبوط بشكل صحيح.';
-  }
-  return 'مفتاح Supabase (VITE_SUPABASE_ANON_KEY) غير مضبوط في متغيرات البيئة. يرجى إضافته في إعدادات Vercel / البيئة ثم إعادة النشر.';
+  const errMsg =
+    'مفتاح Supabase (VITE_SUPABASE_ANON_KEY) غير مضبوط أو يحتوي على قيمة تجريبية. يرجى إضافته في Vercel Environment Variables ثم إعادة النشر.';
+  console.error('[DARB Supabase Config Error]', {
+    supabaseUrl,
+    hasAnonKey: Boolean(supabaseAnonKey),
+    message: errMsg,
+  });
+  return errMsg;
 }
 
 export const supabase: SupabaseClient | null = isSupabaseConfigured
@@ -51,6 +104,22 @@ function requireSupabase(): SupabaseClient {
     throw new Error(configError || 'تعذر تهيئة اتصال Supabase.');
   }
   return supabase;
+}
+
+function logAndThrowSupabaseError(
+  table: string,
+  operation: string,
+  error: { code?: string; message?: string; details?: string; hint?: string } | null,
+  arabicPrefix: string
+): never {
+  console.error(`[DARB Supabase Error] ${table}.${operation}:`, {
+    code: error?.code,
+    message: error?.message,
+    details: error?.details,
+    hint: error?.hint,
+  });
+  const detail = error?.message || 'خطأ غير معروف في قاعدة البيانات';
+  throw new Error(`${arabicPrefix}: ${detail}`);
 }
 
 function parseStringArray(val: unknown): string[] {
@@ -168,55 +237,6 @@ export function normalizeSupabaseProfile(row: Record<string, unknown>, index = 0
   };
 }
 
-export function normalizeSupabaseExpert(row: Record<string, unknown>, index: number): UserProfile {
-  const ratingRaw = toSafeNumber(row.rating, 4.9);
-  const rating = Math.min(5, Math.max(0, ratingRaw));
-  const verified = row.verified !== undefined ? Boolean(row.verified) : true;
-  const verificationStatus =
-    typeof row.verification_status === 'string' &&
-    ['none', 'pending', 'approved', 'rejected'].includes(row.verification_status)
-      ? (row.verification_status as UserProfile['verification_status'])
-      : verified
-        ? 'approved'
-        : 'none';
-
-  return {
-    id: String(row.id ?? `supa_expert_${index}`),
-    name: String(row.name ?? row.full_name ?? 'خبير مهني'),
-    email: String(row.email ?? ''),
-    role: 'expert',
-    governorate: String(row.governorate ?? row.city ?? row.location ?? 'بغداد'),
-    phone: String(row.phone ?? ''),
-    title: String(row.title ?? row.role_title ?? row.headline ?? row.position ?? 'مستشار مهني'),
-    bio: String(row.bio ?? row.about ?? row.summary ?? row.description ?? ''),
-    avatar_url: String(row.avatar_url ?? row.image_url ?? row.photo_url ?? row.avatar ?? ''),
-    skills: parseStringArray(row.skills ?? row.skills_json ?? row.tags),
-    experience: Array.isArray(row.experience) ? row.experience : [],
-    education: Array.isArray(row.education) ? row.education : [],
-    cv_file_id: String(row.cv_file_id ?? ''),
-    cv_filename: String(row.cv_filename ?? ''),
-    company_name: String(row.company_name ?? ''),
-    company_sector: String(row.company_sector ?? ''),
-    consultation_fee_iqd: toSafeNumber(
-      row.course_fee_iqd ??
-        row.consultation_fee_iqd ??
-        row.fee_iqd ??
-        row.consultation_fee ??
-        row.fee ??
-        row.price,
-      50000
-    ),
-    specialty: String(row.specialty ?? row.category ?? row.field ?? 'الموارد البشرية والإدارة'),
-    years_experience: toSafeNumber(row.years_experience ?? row.experience_years ?? row.years, 5),
-    rating,
-    verified,
-    verification_status: verificationStatus,
-    verification_note: String(row.verification_note ?? ''),
-    is_suspended: Boolean(row.is_suspended),
-    created_at: String(row.created_at ?? new Date().toISOString()),
-  };
-}
-
 export function normalizeSupabaseJob(row: Record<string, unknown>, index: number): JobListing {
   const minSal = toSafeNumber(row.salary_min_iqd ?? row.salary_min ?? row.min_salary ?? row.salary, 0);
   const maxSal = Math.max(
@@ -250,20 +270,81 @@ export function normalizeSupabaseJob(row: Record<string, unknown>, index: number
 }
 
 // ============================================================================
-// Experts & Jobs (direct Supabase queries, zero silent fallback)
+// Platform Overview & Stats directly from public.profiles, public.bookings, public.message
+// ============================================================================
+
+export interface PlatformStatsSnapshot {
+  profilesCount: number;
+  expertsCount: number;
+  employersCount: number;
+  bookingsCount: number;
+  messagesCount: number;
+  featuredExperts: UserProfile[];
+  recentBookings: Consultation[];
+}
+
+export async function fetchPlatformStatsFromSupabase(): Promise<PlatformStatsSnapshot> {
+  const client = requireSupabase();
+
+  const [profilesRes, bookingsRes, messagesRes] = await Promise.all([
+    client.from('profiles').select('*'),
+    client.from('bookings').select('*'),
+    client.from('message').select('*'),
+  ]);
+
+  if (profilesRes.error) {
+    logAndThrowSupabaseError('profiles', 'select', profilesRes.error, 'فشل قراءة جدول profiles من Supabase');
+  }
+  if (bookingsRes.error) {
+    logAndThrowSupabaseError('bookings', 'select', bookingsRes.error, 'فشل قراءة جدول bookings من Supabase');
+  }
+  if (messagesRes.error) {
+    logAndThrowSupabaseError('message', 'select', messagesRes.error, 'فشل قراءة جدول message من Supabase');
+  }
+
+  const profileRows = Array.isArray(profilesRes.data) ? (profilesRes.data as Record<string, unknown>[]) : [];
+  const bookingRows = Array.isArray(bookingsRes.data) ? (bookingsRes.data as Record<string, unknown>[]) : [];
+  const messageRows = Array.isArray(messagesRes.data) ? (messagesRes.data as Record<string, unknown>[]) : [];
+
+  const normalizedProfiles = profileRows
+    .filter((r) => r.is_suspended !== true)
+    .map((r, idx) => normalizeSupabaseProfile(r, idx));
+
+  const expertProfiles = normalizedProfiles.filter((p) => p.role === 'expert');
+  const employerProfiles = normalizedProfiles.filter((p) => p.role === 'employer');
+
+  const recentBookings = bookingRows
+    .map((r, idx) => normalizeSupabaseBooking(r, idx))
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .slice(0, 4);
+
+  return {
+    profilesCount: normalizedProfiles.length,
+    expertsCount: expertProfiles.length,
+    employersCount: employerProfiles.length,
+    bookingsCount: bookingRows.length,
+    messagesCount: messageRows.length,
+    featuredExperts: expertProfiles.slice(0, 6),
+    recentBookings,
+  };
+}
+
+// ============================================================================
+// Experts (sourced directly from public.profiles where role = 'expert')
 // ============================================================================
 
 export async function fetchLiveExpertsFromSupabase(): Promise<UserProfile[]> {
   const client = requireSupabase();
-  const { data, error } = await client.from('experts').select('*');
+  const { data, error } = await client.from('profiles').select('*');
   if (error) {
-    throw new Error(`فشل قراءة جدول experts من Supabase: ${error.message}`);
+    logAndThrowSupabaseError('profiles', 'select(experts)', error, 'فشل قراءة الخبراء من جدول profiles في Supabase');
   }
 
   const rows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
   return rows
     .filter((r) => r.is_suspended !== true)
-    .map(normalizeSupabaseExpert)
+    .map((r, idx) => normalizeSupabaseProfile(r, idx))
+    .filter((p) => p.role === 'expert')
     .sort((a, b) => {
       if (a.verified !== b.verified) return a.verified ? -1 : 1;
       if (a.rating !== b.rating) return b.rating - a.rating;
@@ -271,11 +352,15 @@ export async function fetchLiveExpertsFromSupabase(): Promise<UserProfile[]> {
     });
 }
 
+// ============================================================================
+// Jobs (direct public.jobs queries when Jobs tab / Employer dashboard is opened)
+// ============================================================================
+
 export async function fetchLiveJobsFromSupabase(includeAllStatuses = false): Promise<JobListing[]> {
   const client = requireSupabase();
   const { data, error } = await client.from('jobs').select('*');
   if (error) {
-    throw new Error(`فشل قراءة جدول jobs من Supabase: ${error.message}`);
+    logAndThrowSupabaseError('jobs', 'select', error, 'فشل قراءة جدول jobs من Supabase');
   }
 
   const rows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
@@ -332,7 +417,7 @@ export async function createJobInSupabase(input: {
   }
 
   if (error) {
-    throw new Error(`فشل نشر الوظيفة في Supabase: ${error.message}`);
+    logAndThrowSupabaseError('jobs', 'insert', error, 'فشل نشر الوظيفة في Supabase');
   }
 
   return normalizeSupabaseJob((data as Record<string, unknown>) || extendedPayload, 0);
@@ -351,7 +436,7 @@ export async function updateJobStatusInSupabase(
     .maybeSingle();
 
   if (error) {
-    throw new Error(`فشل تحديث حالة الوظيفة في Supabase: ${error.message}`);
+    logAndThrowSupabaseError('jobs', 'update', error, 'فشل تحديث حالة الوظيفة في Supabase');
   }
   return normalizeSupabaseJob((data as Record<string, unknown>) || { id: jobId, status }, 0);
 }
@@ -360,19 +445,19 @@ export async function deleteJobInSupabase(jobId: string): Promise<void> {
   const client = requireSupabase();
   const { error } = await client.from('jobs').delete().eq('id', jobId);
   if (error) {
-    throw new Error(`فشل حذف الوظيفة من Supabase: ${error.message}`);
+    logAndThrowSupabaseError('jobs', 'delete', error, 'فشل حذف الوظيفة من Supabase');
   }
 }
 
 // ============================================================================
-// Profiles (profiles: full_name, email, role, specialty + optional columns)
+// Profiles (public.profiles: full_name, email, role, specialty + optional columns)
 // ============================================================================
 
 export async function fetchAllProfilesFromSupabase(): Promise<UserProfile[]> {
   const client = requireSupabase();
   const { data, error } = await client.from('profiles').select('*');
   if (error) {
-    throw new Error(`فشل قراءة جدول profiles من Supabase: ${error.message}`);
+    logAndThrowSupabaseError('profiles', 'select', error, 'فشل قراءة جدول profiles من Supabase');
   }
   const rows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
   return rows.map((r, idx) => normalizeSupabaseProfile(r, idx));
@@ -387,7 +472,7 @@ export async function fetchProfileByEmailFromSupabase(email: string): Promise<Us
     .eq('email', email.trim().toLowerCase())
     .maybeSingle();
   if (error) {
-    throw new Error(`فشل قراءة الملف الشخصي من Supabase: ${error.message}`);
+    logAndThrowSupabaseError('profiles', 'selectByEmail', error, 'فشل قراءة الملف الشخصي من Supabase');
   }
   if (data) {
     return normalizeSupabaseProfile(data as Record<string, unknown>);
@@ -398,7 +483,7 @@ export async function fetchProfileByEmailFromSupabase(email: string): Promise<Us
     .ilike('email', email.trim())
     .limit(1);
   if (ilikeErr) {
-    throw new Error(`فشل قراءة الملف الشخصي من Supabase: ${ilikeErr.message}`);
+    logAndThrowSupabaseError('profiles', 'ilikeEmail', ilikeErr, 'فشل قراءة الملف الشخصي من Supabase');
   }
   if (Array.isArray(ilikeData) && ilikeData[0]) {
     return normalizeSupabaseProfile(ilikeData[0] as Record<string, unknown>);
@@ -412,7 +497,7 @@ export async function fetchProfileByIdFromSupabase(id: string): Promise<UserProf
   const { data, error } = await client.from('profiles').select('*').eq('id', id).maybeSingle();
   if (error) {
     if (isColumnSchemaError(error)) return null;
-    throw new Error(`فشل قراءة الملف الشخصي من Supabase: ${error.message}`);
+    logAndThrowSupabaseError('profiles', 'selectById', error, 'فشل قراءة الملف الشخصي من Supabase');
   }
   if (!data) return null;
   return normalizeSupabaseProfile(data as Record<string, unknown>);
@@ -492,7 +577,7 @@ export async function upsertProfileInSupabase(profile: {
     }
 
     if (error) {
-      throw new Error(`فشل تحديث الملف الشخصي في Supabase: ${error.message}`);
+      logAndThrowSupabaseError('profiles', 'update', error, 'فشل تحديث الملف الشخصي في Supabase');
     }
 
     const updated = data
@@ -531,7 +616,7 @@ export async function upsertProfileInSupabase(profile: {
   }
 
   if (error) {
-    throw new Error(`فشل حفظ الملف الشخصي في Supabase: ${error.message}`);
+    logAndThrowSupabaseError('profiles', 'insert', error, 'فشل حفظ الملف الشخصي في Supabase');
   }
 
   if (data) {
@@ -552,12 +637,12 @@ export async function updateProfileAdminFieldsInSupabase(
   const client = requireSupabase();
   const { error } = await client.from('profiles').update(updates).eq('id', userId);
   if (error) {
-    throw new Error(`فشل تحديث حالة الحساب في Supabase: ${error.message}`);
+    logAndThrowSupabaseError('profiles', 'adminUpdate', error, 'فشل تحديث حالة الحساب في Supabase');
   }
 }
 
 // ============================================================================
-// Bookings (bookings: user_name, target_title, booking_type, status)
+// Bookings (public.bookings: user_name, target_title, booking_type, status)
 // ============================================================================
 
 export function normalizeSupabaseBooking(row: Record<string, unknown>, index = 0): Consultation {
@@ -649,7 +734,7 @@ export async function fetchBookingsFromSupabase(userName?: string): Promise<{
   }
 
   if (error) {
-    throw new Error(`فشل قراءة جدول bookings من Supabase: ${error.message}`);
+    logAndThrowSupabaseError('bookings', 'select', error, 'فشل قراءة جدول bookings من Supabase');
   }
 
   const allRows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
@@ -673,7 +758,7 @@ export async function fetchJobApplicationsFromSupabase(userName?: string): Promi
   }
   const { data, error } = await query;
   if (error) {
-    throw new Error(`فشل قراءة طلبات التوظيف من Supabase: ${error.message}`);
+    logAndThrowSupabaseError('bookings', 'select(applications)', error, 'فشل قراءة طلبات التوظيف من Supabase');
   }
   const rows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
   return rows.map((row, idx) => {
@@ -740,7 +825,7 @@ export async function createBookingInSupabase(input: {
   }
 
   if (error) {
-    throw new Error(`فشل حفظ الحجز في Supabase: ${error.message}`);
+    logAndThrowSupabaseError('bookings', 'insert', error, 'فشل حفظ الحجز في Supabase');
   }
 
   return normalizeSupabaseBooking(
@@ -759,7 +844,7 @@ export async function updateBookingStatusInSupabase(bookingId: string, status: s
   const client = requireSupabase();
   const { error } = await client.from('bookings').update({ status }).eq('id', bookingId);
   if (error) {
-    throw new Error(`فشل تحديث حالة الحجز في Supabase: ${error.message}`);
+    logAndThrowSupabaseError('bookings', 'update', error, 'فشل تحديث حالة الحجز في Supabase');
   }
 }
 
@@ -789,7 +874,7 @@ export async function fetchAllMessagesFromSupabase(): Promise<ChatMessage[]> {
     error = retry.error;
   }
   if (error) {
-    throw new Error(`فشل قراءة جدول message من Supabase: ${error.message}`);
+    logAndThrowSupabaseError('message', 'select', error, 'فشل قراءة جدول message من Supabase');
   }
   const rows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
   return rows.map((r, idx) => normalizeMessageRow(r, idx));
@@ -881,7 +966,7 @@ export async function sendMessageInSupabase(input: {
 
   const { data, error } = await client.from('message').insert(payload).select().maybeSingle();
   if (error) {
-    throw new Error(`فشل إرسال الرسالة إلى جدول message في Supabase: ${error.message}`);
+    logAndThrowSupabaseError('message', 'insert', error, 'فشل إرسال الرسالة إلى جدول message في Supabase');
   }
 
   if (data) {

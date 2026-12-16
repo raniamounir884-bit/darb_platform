@@ -46,6 +46,7 @@ export function MessagesView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [showNewChatPicker, setShowNewChatPicker] = useState(false);
+  const [customRecipient, setCustomRecipient] = useState('');
   const [contacts, setContacts] = useState<PartnerSummary[]>(() => getCachedContacts());
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -60,6 +61,7 @@ export function MessagesView({
       const liveContacts = await refreshContactsFromSupabase();
       setContacts(liveContacts);
     } catch (err) {
+      console.error('[DARB MessagesView] loadContacts error:', err);
       setErrorMsg(err instanceof Error ? err.message : 'تعذر تحميل جهات الاتصال من Supabase.');
       setContacts(getCachedContacts());
     }
@@ -87,6 +89,7 @@ export function MessagesView({
       setActivePartnerId((prev) => prev || initialPartnerId || supaThreads[0]?.partner_id || null);
       setErrorMsg(null);
     } catch (err) {
+      console.error('[DARB MessagesView] loadThreads error:', err);
       setThreads([]);
       setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة المحادثات من جدول message في Supabase.');
     } finally {
@@ -113,6 +116,7 @@ export function MessagesView({
         setMessages(supaMsgs);
         setErrorMsg(null);
       } catch (err) {
+        console.error('[DARB MessagesView] loadConversation error:', err);
         setMessages([]);
         setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة الرسائل من جدول message في Supabase.');
       }
@@ -182,6 +186,7 @@ export function MessagesView({
       setMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
       void loadThreads();
     } catch (err) {
+      console.error('[DARB MessagesView] handleSend error:', err);
       setDraft(text);
       setErrorMsg(err instanceof Error ? err.message : 'تعذر حفظ الرسالة في جدول message داخل Supabase.');
     } finally {
@@ -194,6 +199,22 @@ export function MessagesView({
     setPartner(contact);
     setActivePartnerId(contact.id);
     setShowNewChatPicker(false);
+  }
+
+  function handleStartCustomChat(e: React.FormEvent) {
+    e.preventDefault();
+    const recipient = customRecipient.trim();
+    if (!recipient) return;
+    handleSelectContact({
+      id: recipient,
+      name: recipient,
+      role: 'expert',
+      title: 'مراسلة مباشرة عبر منصة درب',
+      avatar_url: '',
+      verified: false,
+      governorate: 'العراق',
+    });
+    setCustomRecipient('');
   }
 
   const availableContactsForNewChat = useMemo(
@@ -266,11 +287,33 @@ export function MessagesView({
           </div>
 
           {showNewChatPicker ? (
-            <div className="p-3 space-y-2 bg-[#F7F4ED]/60">
-              <p className="text-xs font-semibold text-[#4B3428] px-1">اختر خبيراً أو صاحب عمل لبدء المراسلة:</p>
+            <div className="p-3 space-y-3 bg-[#F7F4ED]/60">
+              <form onSubmit={handleStartCustomChat} className="space-y-2 p-3 rounded-xl bg-white border border-[#E5DED1]">
+                <label className="block text-xs font-semibold text-[#4B3428]">
+                  بدء محادثة بإدخال اسم المستلم مباشرة:
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={customRecipient}
+                    onChange={(e) => setCustomRecipient(e.target.value)}
+                    placeholder="اكتب اسم المستلم..."
+                    className="flex-1 h-9 px-3 rounded-lg border border-[#E5DED1] bg-[#EEE8DC]/40 focus:bg-white text-xs text-[#252D27] focus:outline-none focus:border-[#173D32]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!customRecipient.trim()}
+                    className="h-9 px-3 rounded-lg bg-[#173D32] hover:bg-[#102C25] text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+                  >
+                    بدء
+                  </button>
+                </div>
+              </form>
+
+              <p className="text-xs font-semibold text-[#4B3428] px-1">أو اختر من الحسابات المسجلة:</p>
               {availableContactsForNewChat.length === 0 ? (
                 <p className="text-xs text-[#77766C] p-3 text-center">
-                  لا توجد جهات اتصال محملة من Supabase بعد.
+                  لا توجد جهات اتصال إضافية في جدول profiles حالياً. يمكنك استخدام الحقل أعلاه لمراسلة أي اسم مباشرة.
                 </p>
               ) : (
                 <div className="space-y-1.5">
@@ -317,8 +360,28 @@ export function MessagesView({
                   <MessageSquare className="w-5 h-5" />
                 </div>
                 <p className="text-sm font-bold text-[#102C25]">ابدأ محادثتك الأولى</p>
-                <p className="text-xs text-[#77766C]">اختر خبيراً أو شركة من القائمة أدناه للتواصل المباشر:</p>
+                <p className="text-xs text-[#77766C]">أدخل اسم المستلم أو اختر حساباً من القائمة للتواصل المباشر:</p>
               </div>
+
+              <form onSubmit={handleStartCustomChat} className="space-y-2 p-3 rounded-xl bg-[#F7F4ED] border border-[#E5DED1]">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={customRecipient}
+                    onChange={(e) => setCustomRecipient(e.target.value)}
+                    placeholder="اسم المستلم (مثال: أ. نور الهدى)"
+                    className="flex-1 h-9 px-3 rounded-lg border border-[#E5DED1] bg-white text-xs text-[#252D27] focus:outline-none focus:border-[#173D32]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!customRecipient.trim()}
+                    className="h-9 px-3 rounded-lg bg-[#173D32] hover:bg-[#102C25] text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+                  >
+                    مراسلة
+                  </button>
+                </div>
+              </form>
+
               <div className="space-y-1.5">
                 {availableContactsForNewChat.slice(0, 6).map((c) => (
                   <button

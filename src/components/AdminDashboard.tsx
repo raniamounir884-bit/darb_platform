@@ -1,20 +1,42 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, ShieldAlert, ShieldCheck, Trash2, Users, XCircle } from 'lucide-react';
-import { formatRelativeTimeAr, formatSalaryRangeIQD, ROLE_LABELS } from '../lib/format';
 import {
-  deleteJobInSupabase,
+  AlertCircle,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  ShieldAlert,
+  ShieldCheck,
+  Users,
+  XCircle,
+} from 'lucide-react';
+import { CONSULTATION_STATUS_LABELS, formatIQD, formatRelativeTimeAr, ROLE_LABELS } from '../lib/format';
+import {
+  fetchAllMessagesFromSupabase,
   fetchAllProfilesFromSupabase,
   fetchBookingsFromSupabase,
-  fetchLiveJobsFromSupabase,
   getSupabaseConfigError,
-  updateJobStatusInSupabase,
+  updateBookingStatusInSupabase,
   updateProfileAdminFieldsInSupabase,
 } from '../lib/supabase';
-import type { AdminOverview } from '../types';
+import type { Consultation, UserProfile } from '../types';
+
+interface AdminSnapshot {
+  stats: {
+    total_users: number;
+    experts: number;
+    employers: number;
+    bookings: number;
+    messages: number;
+    pending_verifications: number;
+  };
+  users: UserProfile[];
+  bookings: Consultation[];
+  verifications: UserProfile[];
+}
 
 export function AdminDashboard() {
-  const [tab, setTab] = useState<'verifications' | 'jobs' | 'users'>('verifications');
-  const [data, setData] = useState<AdminOverview | null>(null);
+  const [tab, setTab] = useState<'verifications' | 'bookings' | 'users'>('verifications');
+  const [data, setData] = useState<AdminSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [roleFilter, setRoleFilter] = useState('all');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -29,34 +51,29 @@ export function AdminDashboard() {
 
     setLoading(true);
     try {
-      const [users, jobs, bookingsRes] = await Promise.all([
+      const [users, bookingsRes, messages] = await Promise.all([
         fetchAllProfilesFromSupabase(),
-        fetchLiveJobsFromSupabase(true),
         fetchBookingsFromSupabase(),
+        fetchAllMessagesFromSupabase(),
       ]);
 
       const verifications = users.filter((u) => u.verification_status === 'pending');
-      const applicationsCount = bookingsRes.allRows.filter(
-        (r) => String(r.booking_type ?? '').trim().toLowerCase() === 'job_application'
-      ).length;
 
       setData({
         stats: {
           total_users: users.length,
-          job_seekers: users.filter((u) => u.role === 'job_seeker').length,
           experts: users.filter((u) => u.role === 'expert').length,
           employers: users.filter((u) => u.role === 'employer').length,
-          active_jobs: jobs.filter((j) => j.status === 'active').length,
-          pending_jobs: jobs.filter((j) => j.status === 'pending').length,
-          applications: applicationsCount,
-          consultations: bookingsRes.bookings.length,
+          bookings: bookingsRes.allRows.length,
+          messages: messages.length,
           pending_verifications: verifications.length,
         },
         users,
-        jobs,
+        bookings: bookingsRes.bookings,
         verifications,
       });
     } catch (err) {
+      console.error('[DARB AdminDashboard] Failed to load overview from Supabase:', err);
       setData(null);
       setFeedback({
         type: 'err',
@@ -83,6 +100,7 @@ export function AdminDashboard() {
       });
       await loadOverview();
     } catch (err) {
+      console.error('[DARB AdminDashboard] handleVerification error:', err);
       setFeedback({
         type: 'err',
         text: err instanceof Error ? err.message : 'تعذر تحديث التوثيق في Supabase.',
@@ -96,6 +114,7 @@ export function AdminDashboard() {
       setFeedback({ type: 'ok', text: suspend ? 'تم تعليق الحساب.' : 'تم إعادة تفعيل الحساب.' });
       await loadOverview();
     } catch (err) {
+      console.error('[DARB AdminDashboard] handleToggleSuspend error:', err);
       setFeedback({
         type: 'err',
         text: err instanceof Error ? err.message : 'تعذر تحديث حالة الحساب في Supabase.',
@@ -103,31 +122,19 @@ export function AdminDashboard() {
     }
   }
 
-  async function handleJobStatus(jobId: string, status: 'active' | 'closed') {
+  async function handleBookingStatus(bookingId: string, status: 'confirmed' | 'completed' | 'cancelled') {
     try {
-      await updateJobStatusInSupabase(jobId, status);
+      await updateBookingStatusInSupabase(bookingId, status);
       setFeedback({
         type: 'ok',
-        text: status === 'active' ? 'تمت الموافقة على نشر الوظيفة.' : 'تم إغلاق الوظيفة.',
+        text: 'تم تحديث حالة الحجز في جدول bookings بنجاح.',
       });
       await loadOverview();
     } catch (err) {
+      console.error('[DARB AdminDashboard] handleBookingStatus error:', err);
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الوظيفة في Supabase.',
-      });
-    }
-  }
-
-  async function handleDeleteJob(jobId: string) {
-    try {
-      await deleteJobInSupabase(jobId);
-      setFeedback({ type: 'ok', text: 'تم حذف الإعلان الوظيفي من Supabase.' });
-      await loadOverview();
-    } catch (err) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر حذف الوظيفة من Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الحجز في Supabase.',
       });
     }
   }
@@ -160,15 +167,15 @@ export function AdminDashboard() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl sm:text-3xl font-bold text-[#102C25]">لوحة إدارة منصة درب</h1>
-        <p className="text-sm text-[#77766C] mt-1">إدارة المستخدمين، مراجعة الوظائف، والبت في طلبات التوثيق</p>
+        <p className="text-sm text-[#77766C] mt-1">إدارة المستخدمين، مراجعة الحجوزات، والبت في طلبات التوثيق</p>
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {[
           { label: 'إجمالي المستخدمين', value: data.stats.total_users, accent: 'text-[#102C25]' },
-          { label: 'الوظائف النشطة', value: data.stats.active_jobs, accent: 'text-[#173D32]' },
-          { label: 'طلبات التوثيق المعلقة', value: data.stats.pending_verifications, accent: 'text-[#79543B]' },
-          { label: 'الطلبات والاستشارات', value: data.stats.applications + data.stats.consultations, accent: 'text-[#173D32]' },
+          { label: 'الخبراء والمستشارون', value: data.stats.experts, accent: 'text-[#173D32]' },
+          { label: 'الحجوزات والطلبات', value: data.stats.bookings, accent: 'text-[#79543B]' },
+          { label: 'الرسائل المباشرة', value: data.stats.messages, accent: 'text-[#173D32]' },
         ].map((kpi) => (
           <div key={kpi.label} className="darb-card rounded-2xl p-4 sm:p-5">
             <p className="text-xs text-[#77766C]">{kpi.label}</p>
@@ -189,12 +196,12 @@ export function AdminDashboard() {
         </button>
         <button
           type="button"
-          onClick={() => setTab('jobs')}
+          onClick={() => setTab('bookings')}
           className={`min-h-[40px] px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-            tab === 'jobs' ? 'bg-[#173D32] text-white shadow-sm' : 'text-[#4B3428] hover:text-[#102C25]'
+            tab === 'bookings' ? 'bg-[#173D32] text-white shadow-sm' : 'text-[#4B3428] hover:text-[#102C25]'
           }`}
         >
-          الوظائف ({data.jobs.length})
+          الحجوزات ({data.bookings.length})
         </button>
         <button
           type="button"
@@ -275,68 +282,76 @@ export function AdminDashboard() {
         </div>
       )}
 
-      {tab === 'jobs' && (
+      {tab === 'bookings' && (
         <div className="darb-card rounded-2xl divide-y divide-[#EEE8DC] overflow-hidden">
-          {data.jobs.map((job) => (
-            <div key={job.id} className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2 text-xs text-[#77766C]">
-                  <span className="font-semibold text-[#4B3428]">{job.company_name}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{job.governorate}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{formatRelativeTimeAr(job.created_at)}</span>
-                </div>
-                <h3 className="text-sm sm:text-base font-bold text-[#102C25] mt-1">{job.title}</h3>
-                <p className="text-xs font-bold text-[#173D32] font-mono-num mt-0.5">
-                  {formatSalaryRangeIQD(job.salary_min_iqd, job.salary_max_iqd)}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
-                    job.status === 'active'
-                      ? 'bg-[#173D32]/12 text-[#173D32]'
-                      : job.status === 'pending'
-                        ? 'bg-[#EEE8DC] text-[#4B3428]'
-                        : 'bg-[#77766C]/15 text-[#77766C]'
-                  }`}
-                >
-                  {job.status === 'active' ? 'منشورة' : job.status === 'pending' ? 'بانتظار الموافقة' : 'مغلقة'}
-                </span>
-
-                {job.status !== 'active' && (
-                  <button
-                    type="button"
-                    onClick={() => void handleJobStatus(job.id, 'active')}
-                    className="min-h-[38px] px-3 rounded-xl bg-[#173D32] hover:bg-[#102C25] text-white text-xs font-semibold transition-colors"
-                  >
-                    نشر
-                  </button>
-                )}
-
-                {job.status === 'active' && (
-                  <button
-                    type="button"
-                    onClick={() => void handleJobStatus(job.id, 'closed')}
-                    className="min-h-[38px] px-3 rounded-xl border border-[#E5DED1] bg-white hover:border-[#79543B] text-xs font-semibold text-[#4B3428] transition-colors"
-                  >
-                    إغلاق
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => void handleDeleteJob(job.id)}
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-[#79543B]/35 text-[#79543B] hover:bg-[#79543B]/10 transition-colors"
-                  aria-label="حذف الوظيفة"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
+          {data.bookings.length === 0 ? (
+            <div className="p-10 text-center text-sm text-[#77766C]">
+              لا توجد حجوزات مسجلة في جدول bookings حتى الآن.
             </div>
-          ))}
+          ) : (
+            data.bookings.map((booking) => {
+              const statusMeta = CONSULTATION_STATUS_LABELS[booking.status] || CONSULTATION_STATUS_LABELS.pending;
+              return (
+                <div key={booking.id} className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#77766C]">
+                      <span className="font-semibold text-[#4B3428]">{booking.seeker_name}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 font-mono-num">
+                        <Calendar className="w-3.5 h-3.5 text-[#79543B]" />
+                        {booking.scheduled_date}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 font-mono-num">
+                        <Clock className="w-3.5 h-3.5 text-[#79543B]" />
+                        {formatRelativeTimeAr(booking.created_at)}
+                      </span>
+                    </div>
+                    <h3 className="text-sm sm:text-base font-bold text-[#102C25] mt-1">{booking.topic}</h3>
+                    <p className="text-xs font-bold text-[#173D32] font-mono-num mt-0.5">
+                      {booking.fee_iqd === 0 ? 'استشارة مجانية (0 د.ع)' : formatIQD(booking.fee_iqd)}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${statusMeta.tone}`}>
+                      {statusMeta.label}
+                    </span>
+
+                    {booking.status === 'pending' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleBookingStatus(booking.id, 'confirmed')}
+                        className="min-h-[38px] px-3 rounded-xl bg-[#173D32] hover:bg-[#102C25] text-white text-xs font-semibold transition-colors"
+                      >
+                        تأكيد
+                      </button>
+                    )}
+
+                    {booking.status === 'confirmed' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleBookingStatus(booking.id, 'completed')}
+                        className="min-h-[38px] px-3 rounded-xl bg-[#285746] hover:bg-[#173D32] text-white text-xs font-semibold transition-colors"
+                      >
+                        إتمام
+                      </button>
+                    )}
+
+                    {(booking.status === 'pending' || booking.status === 'confirmed') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleBookingStatus(booking.id, 'cancelled')}
+                        className="min-h-[38px] px-3 rounded-xl border border-[#79543B]/35 text-[#79543B] hover:bg-[#79543B]/10 text-xs font-semibold transition-colors"
+                      >
+                        إلغاء
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
       )}
 
