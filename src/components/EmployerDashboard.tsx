@@ -6,6 +6,14 @@ import {
   formatSalaryRangeIQD,
 } from '../lib/format';
 import {
+  createMockJob,
+  getMockJobApplications,
+  getMockJobs,
+  updateMockApplicationStatus,
+  updateMockJobStatus,
+} from '../lib/demoData';
+import {
+  SUPABASE_AUTO_CONNECT_ENABLED,
   createJobInSupabase,
   fetchJobApplicationsFromSupabase,
   fetchLiveJobsFromSupabase,
@@ -50,6 +58,28 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
   const [creating, setCreating] = useState(false);
 
   const loadData = useCallback(async () => {
+    const targetCompany = (currentUser.company_name || currentUser.name).trim().toLowerCase();
+
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+      const allJobs = getMockJobs(true);
+      const allApps = getMockJobApplications();
+      const myJobs = allJobs.filter(
+        (j) =>
+          j.employer_id === currentUser.id ||
+          j.company_name.trim().toLowerCase() === targetCompany
+      );
+      const myApps = allApps.filter(
+        (a) =>
+          !a.company_name ||
+          a.company_name.trim().toLowerCase() === targetCompany ||
+          myJobs.some((j) => j.title === a.job_title)
+      );
+      setJobs(myJobs);
+      setApplications(myApps);
+      setLoading(false);
+      return;
+    }
+
     const configErr = getSupabaseConfigError();
     if (configErr) {
       setFeedback({ type: 'err', text: configErr });
@@ -63,7 +93,6 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
         fetchLiveJobsFromSupabase(true),
         fetchJobApplicationsFromSupabase(),
       ]);
-      const targetCompany = (currentUser.company_name || currentUser.name).trim().toLowerCase();
       const myJobs = allJobs.filter(
         (j) =>
           j.employer_id === currentUser.id ||
@@ -80,7 +109,7 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر تحميل بيانات الشركة من Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر تحميل بيانات الشركة.',
       });
     } finally {
       setLoading(false);
@@ -105,7 +134,7 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
         .map((s) => s.trim())
         .filter(Boolean);
 
-      const created = await createJobInSupabase({
+      const jobPayload = {
         employer_id: currentUser.id,
         title,
         company_name: companyName,
@@ -118,8 +147,12 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
         description,
         requirements,
         benefits,
-        status: currentUser.verified ? 'active' : 'pending',
-      });
+        status: (currentUser.verified ? 'active' : 'pending') as 'active' | 'pending',
+      };
+
+      const created = SUPABASE_AUTO_CONNECT_ENABLED
+        ? await createJobInSupabase(jobPayload)
+        : createMockJob(jobPayload);
       setJobs((prev) => [created, ...prev]);
       setTitle('');
       setDescription('');
@@ -128,12 +161,12 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
       setTab('jobs');
       setFeedback({
         type: 'ok',
-        text: 'تم نشر الوظيفة وحفظها في جدول jobs داخل Supabase بنجاح.',
+        text: 'تم نشر الإعلان الوظيفي بنجاح.',
       });
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر نشر الوظيفة في Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر نشر الوظيفة.',
       });
     } finally {
       setCreating(false);
@@ -142,26 +175,37 @@ export function EmployerDashboard({ currentUser, onMessageApplicant }: EmployerD
 
   async function handleToggleJobStatus(job: JobListing) {
     const nextStatus = job.status === 'closed' ? 'active' : 'closed';
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+      updateMockJobStatus(job.id, nextStatus);
+      setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, status: nextStatus } : j)));
+      return;
+    }
     try {
       const updated = await updateJobStatusInSupabase(job.id, nextStatus);
       setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, status: updated.status } : j)));
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الوظيفة في Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الوظيفة.',
       });
     }
   }
 
   async function handleApplicationStatus(appId: string, status: ApplicationStatus) {
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+      updateMockApplicationStatus(appId, status);
+      setApplications((prev) => prev.map((a) => (a.id === appId ? { ...a, status } : a)));
+      setFeedback({ type: 'ok', text: 'تم تحديث حالة الطلب بنجاح.' });
+      return;
+    }
     try {
       await updateBookingStatusInSupabase(appId, status);
       setApplications((prev) => prev.map((a) => (a.id === appId ? { ...a, status } : a)));
-      setFeedback({ type: 'ok', text: 'تم تحديث حالة الطلب في Supabase بنجاح.' });
+      setFeedback({ type: 'ok', text: 'تم تحديث حالة الطلب بنجاح.' });
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الطلب في Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الطلب.',
       });
     }
   }

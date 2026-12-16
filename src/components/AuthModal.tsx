@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Briefcase, Building2, CheckCircle2, Lock, ShieldCheck, UserCheck, X } from 'lucide-react';
+import { findMockUserByEmail, getMockUsers, upsertMockUser } from '../lib/demoData';
 import {
   fetchProfileByEmailFromSupabase,
   fetchProfileByIdFromSupabase,
   getSupabaseConfigError,
   supabase,
+  SUPABASE_AUTO_CONNECT_ENABLED,
   upsertProfileInSupabase,
 } from '../lib/supabase';
 import { IRAQI_GOVERNORATES, JOB_CATEGORIES, type UserProfile, type UserRole } from '../types';
@@ -61,8 +63,24 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
     setError('');
     setLoading(true);
     try {
-      const client = ensureSupabase();
       const cleanEmail = loginEmail.trim().toLowerCase();
+
+      if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+        const existing = findMockUserByEmail(cleanEmail);
+        const profile =
+          existing ||
+          upsertMockUser({
+            full_name: cleanEmail.split('@')[0] || 'مستخدم منصة درب',
+            email: cleanEmail,
+            role: 'job_seeker',
+            specialty: JOB_CATEGORIES[0],
+          });
+        onAuthenticated('mock_session', profile);
+        onClose();
+        return;
+      }
+
+      const client = ensureSupabase();
       const { data: authData, error: authErr } = await client.auth.signInWithPassword({
         email: cleanEmail,
         password: loginPassword,
@@ -73,7 +91,7 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
         (await fetchProfileByEmailFromSupabase(cleanEmail));
 
       if (authErr && !profile) {
-        throw new Error(authErr.message || 'تعذر تسجيل الدخول عبر Supabase.');
+        throw new Error(authErr.message || 'تعذر تسجيل الدخول.');
       }
 
       if (!profile && authData.user) {
@@ -88,7 +106,7 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
       }
 
       if (!profile) {
-        throw new Error('لم يتم العثور على ملف شخصي مطابق لهذا البريد في جدول profiles.');
+        throw new Error('لم يتم العثور على ملف شخصي مطابق لهذا البريد.');
       }
 
       onAuthenticated(authData.session?.access_token || 'supabase_session', profile);
@@ -104,7 +122,6 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
     setError('');
     setLoading(true);
     try {
-      ensureSupabase();
       const demoTemplates: Record<
         'job_seeker' | 'expert' | 'employer',
         { full_name: string; email: string; role: UserRole; specialty: string; title: string; company_name?: string }
@@ -114,7 +131,7 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
           email: 'ahmed.demo@darb.iq',
           role: 'job_seeker',
           specialty: 'تقنية المعلومات والبرمجة',
-          title: 'مطور تطبيقات موبايل',
+          title: 'مطور تطبيقات موبايل وواجهات أمامية',
         },
         expert: {
           full_name: 'م. زيد العبيدي',
@@ -128,12 +145,29 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
           email: 'hr.dijlah@darb.iq',
           role: 'employer',
           specialty: 'تقنية المعلومات والبرمجة',
-          title: 'مسؤول التوظيف والموارد البشرية',
+          title: 'إدارة الموارد البشرية والاستقطاب',
           company_name: 'شركة دجلة للحلول الرقمية',
         },
       };
 
       const tpl = demoTemplates[role];
+      if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+        const mockUser =
+          findMockUserByEmail(tpl.email) ||
+          upsertMockUser({
+            full_name: tpl.full_name,
+            email: tpl.email,
+            role: tpl.role,
+            specialty: tpl.specialty,
+            title: tpl.title,
+            company_name: tpl.company_name,
+          });
+        onAuthenticated('mock_session', mockUser);
+        onClose();
+        return;
+      }
+
+      ensureSupabase();
       const profile = await upsertProfileInSupabase({
         full_name: tpl.full_name,
         email: tpl.email,
@@ -145,7 +179,7 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
       onAuthenticated('supabase_session', profile);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر الدخول للحساب التجريبي في Supabase.');
+      setError(err instanceof Error ? err.message : 'تعذر الدخول للحساب التجريبي.');
     } finally {
       setLoading(false);
     }
@@ -156,8 +190,26 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
     setError('');
     setLoading(true);
     try {
-      const client = ensureSupabase();
       const cleanEmail = regEmail.trim().toLowerCase();
+
+      if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+        const profile = upsertMockUser({
+          full_name: regName.trim(),
+          email: cleanEmail,
+          role: regRole,
+          specialty: regSpecialty,
+          governorate: regGov,
+          phone: regPhone,
+          title: regTitle,
+          company_name: regCompany,
+          consultation_fee_iqd: Number(regFee) || 40000,
+        });
+        onAuthenticated('mock_session', profile);
+        onClose();
+        return;
+      }
+
+      const client = ensureSupabase();
       const { data: authData, error: signUpErr } = await client.auth.signUp({
         email: cleanEmail,
         password: regPassword,
@@ -171,7 +223,7 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
       });
 
       if (signUpErr && !signUpErr.message.toLowerCase().includes('already registered')) {
-        throw new Error(signUpErr.message || 'تعذر إنشاء الحساب في Supabase.');
+        throw new Error(signUpErr.message || 'تعذر إنشاء الحساب.');
       }
 
       const profile = await upsertProfileInSupabase({
@@ -201,20 +253,33 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
     setError('');
     setLoading(true);
     try {
-      const client = ensureSupabase();
       const cleanEmail = adminEmail.trim().toLowerCase();
+
+      if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+        const adminProfile =
+          getMockUsers().find((u) => u.role === 'admin' && u.email.toLowerCase() === cleanEmail) ||
+          getMockUsers().find((u) => u.role === 'admin');
+        if (!adminProfile) {
+          throw new Error('لم يتم العثور على حساب إدارة تجريبي.');
+        }
+        onAuthenticated('mock_admin_session', adminProfile);
+        onClose();
+        return;
+      }
+
+      const client = ensureSupabase();
       const { data: authData, error: authErr } = await client.auth.signInWithPassword({
         email: cleanEmail,
         password: adminPassword,
       });
       if (authErr) {
-        throw new Error(authErr.message || 'تعذر التحقق من بيانات حساب الإدارة في Supabase.');
+        throw new Error(authErr.message || 'تعذر التحقق من بيانات حساب الإدارة.');
       }
       const profile =
         (authData.user?.id ? await fetchProfileByIdFromSupabase(authData.user.id) : null) ||
         (await fetchProfileByEmailFromSupabase(cleanEmail));
       if (!profile || profile.role !== 'admin') {
-        throw new Error('هذا الحساب لا يملك صلاحية الإدارة (role = admin) في جدول profiles.');
+        throw new Error('هذا الحساب لا يملك صلاحية الإدارة.');
       }
       onAuthenticated(authData.session?.access_token || 'supabase_session', profile);
       onClose();
@@ -334,7 +399,7 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
 
               <div className="pt-4 border-t border-[#E5DED1]">
                 <p className="text-xs font-medium text-[#77766C] mb-3">
-                  تجربة فورية لحسابات المنصة (تفاعل مباشر مع قاعدة بيانات Supabase):
+                  تجربة فورية لحسابات المنصة الجاهزة:
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
@@ -542,8 +607,8 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthentica
                 <ShieldCheck className="w-5 h-5 text-[#B69A68] shrink-0 mt-0.5" />
                 <div className="text-xs text-[#252D27] leading-relaxed">
                   <span>
-                    <strong className="text-[#102C25] block mb-0.5">دخول إدارة منصة درب عبر Supabase</strong>
-                    أدخل البريد الإلكتروني وكلمة المرور لحساب الإدارة المعتمد في جدول profiles.
+                    <strong className="text-[#102C25] block mb-0.5">دخول إدارة منصة درب</strong>
+                    استخدم البريد الإلكتروني <span className="font-mono-num font-semibold">admin@darb.iq</span> للدخول المباشر إلى لوحة التحكم.
                   </span>
                 </div>
               </div>

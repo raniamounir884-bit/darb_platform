@@ -9,8 +9,9 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { upsertMockUser } from '../lib/demoData';
 import { ROLE_LABELS } from '../lib/format';
-import { upsertProfileInSupabase } from '../lib/supabase';
+import { SUPABASE_AUTO_CONNECT_ENABLED, upsertProfileInSupabase } from '../lib/supabase';
 import {
   IRAQI_GOVERNORATES,
   JOB_CATEGORIES,
@@ -77,7 +78,7 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
     setSaving(true);
     setStatusMsg(null);
     try {
-      const updated = await upsertProfileInSupabase({
+      const payload = {
         id: user.id,
         full_name: name,
         email: user.email,
@@ -92,17 +93,20 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
         company_sector: companySector,
         consultation_fee_iqd: Number(consultationFee) || 0,
         years_experience: Number(yearsExp) || 0,
-      });
+      };
+      const updated = SUPABASE_AUTO_CONNECT_ENABLED
+        ? await upsertProfileInSupabase(payload)
+        : upsertMockUser(payload);
       onUserUpdated({
         ...updated,
         experience,
         education,
       });
-      setStatusMsg({ type: 'ok', text: 'تم حفظ تحديثات الملف الشخصي في Supabase بنجاح.' });
+      setStatusMsg({ type: 'ok', text: 'تم حفظ تحديثات الملف الشخصي بنجاح.' });
     } catch (err) {
       setStatusMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر حفظ التعديلات في Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر حفظ التعديلات.',
       });
     } finally {
       setSaving(false);
@@ -119,8 +123,8 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
     setUploadingCv(true);
     setStatusMsg(null);
     try {
-      const fileId = `supa_cv_${Date.now()}`;
-      const updated = await upsertProfileInSupabase({
+      const fileId = `cv_${Date.now()}`;
+      const payload = {
         id: user.id,
         full_name: name,
         email: user.email,
@@ -128,18 +132,21 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
         specialty,
         cv_file_id: fileId,
         cv_filename: file.name,
-      });
+      };
+      const updated = SUPABASE_AUTO_CONNECT_ENABLED
+        ? await upsertProfileInSupabase(payload)
+        : upsertMockUser(payload);
       onUserUpdated({
         ...user,
         ...updated,
         cv_filename: file.name,
         cv_file_id: updated.cv_file_id || fileId,
       });
-      setStatusMsg({ type: 'ok', text: `تم حفظ بيانات السيرة الذاتية (${file.name}) في Supabase.` });
+      setStatusMsg({ type: 'ok', text: `تم حفظ السيرة الذاتية (${file.name}) بنجاح.` });
     } catch (err) {
       setStatusMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر حفظ بيانات السيرة الذاتية في Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر حفظ السيرة الذاتية.',
       });
     } finally {
       setUploadingCv(false);
@@ -150,26 +157,29 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
     e.preventDefault();
     setStatusMsg(null);
     try {
-      const updated = await upsertProfileInSupabase({
+      const payload = {
         id: user.id,
         full_name: name,
         email: user.email,
         role: user.role,
         specialty,
-        verification_status: 'pending',
+        verification_status: 'pending' as const,
         verification_note: verificationNote,
-      });
+      };
+      const updated = SUPABASE_AUTO_CONNECT_ENABLED
+        ? await upsertProfileInSupabase(payload)
+        : upsertMockUser(payload);
       onUserUpdated({
         ...user,
         ...updated,
         verification_status: 'pending',
         verification_note: verificationNote,
       });
-      setStatusMsg({ type: 'ok', text: 'تم حفظ طلب التوثيق في Supabase للمراجعة.' });
+      setStatusMsg({ type: 'ok', text: 'تم إرسال طلب التوثيق للمراجعة بنجاح.' });
     } catch (err) {
       setStatusMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر إرسال طلب التوثيق إلى Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر إرسال طلب التوثيق.',
       });
     }
   }
@@ -580,7 +590,7 @@ export function ProfileView({ user, onUserUpdated }: ProfileViewProps) {
               <h2 className="text-base font-bold text-[#102C25]">ملف السيرة الذاتية (CV)</h2>
             </div>
             <p className="text-xs text-[#77766C] leading-relaxed">
-              ارفع سيرتك الذاتية بصيغة PDF أو DOCX (بحد أقصى 5 ميجابايت) لحفظ اسمها وبياناتها في Supabase.
+              ارفع سيرتك الذاتية بصيغة PDF أو DOCX (بحد أقصى 5 ميجابايت) لحفظها في ملفك الشخصي.
             </p>
 
             {user.cv_file_id || user.cv_filename ? (

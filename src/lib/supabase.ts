@@ -13,6 +13,10 @@ import type {
 
 export const DEFAULT_SUPABASE_URL = 'https://vdimekmfwnqmlbrqstug.supabase.co';
 
+// تعطيل الاتصال التلقائي بقاعدة بيانات Supabase حالياً (للتشغيل بالبيانات التجريبية Mock Data)
+// يمكن تغييره إلى true لاحقاً لتفعيل الاتصال المباشر بـ Supabase
+export const SUPABASE_AUTO_CONNECT_ENABLED = false;
+
 export function sanitizeSupabaseUrl(raw: unknown): string {
   const str = String(raw ?? '').trim();
   if (!str) return DEFAULT_SUPABASE_URL;
@@ -49,10 +53,6 @@ export function sanitizeSupabaseUrl(raw: unknown): string {
     // Fall back to default URL
   }
 
-  console.warn(
-    '[DARB Supabase] Invalid VITE_SUPABASE_URL value detected; using fallback URL:',
-    DEFAULT_SUPABASE_URL
-  );
   return DEFAULT_SUPABASE_URL;
 }
 
@@ -67,7 +67,8 @@ const supabaseUrl = sanitizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL);
 const supabaseAnonKey = sanitizeSupabaseKey(import.meta.env.VITE_SUPABASE_ANON_KEY);
 
 export const isSupabaseConfigured = Boolean(
-  supabaseUrl &&
+  SUPABASE_AUTO_CONNECT_ENABLED &&
+    supabaseUrl &&
     supabaseAnonKey &&
     /^https?:\/\//i.test(supabaseUrl) &&
     !supabaseAnonKey.includes('MY_SUPABASE') &&
@@ -77,15 +78,9 @@ export const isSupabaseConfigured = Boolean(
 );
 
 export function getSupabaseConfigError(): string | null {
+  if (!SUPABASE_AUTO_CONNECT_ENABLED) return null;
   if (isSupabaseConfigured && supabase) return null;
-  const errMsg =
-    'مفتاح Supabase (VITE_SUPABASE_ANON_KEY) غير مضبوط أو يحتوي على قيمة تجريبية. يرجى إضافته في Vercel Environment Variables ثم إعادة النشر.';
-  console.error('[DARB Supabase Config Error]', {
-    supabaseUrl,
-    hasAnonKey: Boolean(supabaseAnonKey),
-    message: errMsg,
-  });
-  return errMsg;
+  return 'مفتاح Supabase (VITE_SUPABASE_ANON_KEY) غير مضبوط أو يحتوي على قيمة تجريبية.';
 }
 
 export const supabase: SupabaseClient | null = isSupabaseConfigured
@@ -101,7 +96,7 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
 function requireSupabase(): SupabaseClient {
   const configError = getSupabaseConfigError();
   if (configError || !supabase) {
-    throw new Error(configError || 'تعذر تهيئة اتصال Supabase.');
+    throw new Error(configError || 'الاتصال التلقائي بقاعدة بيانات Supabase معطل حالياً.');
   }
   return supabase;
 }

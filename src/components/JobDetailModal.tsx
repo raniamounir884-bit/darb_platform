@@ -1,8 +1,13 @@
 import { useState } from 'react';
 import { Bookmark, CheckCircle2, FileText, MapPin, MessageSquare, Send, ShieldCheck, Upload, X } from 'lucide-react';
+import { createMockJobApplication, upsertMockUser } from '../lib/demoData';
 import { formatRelativeTimeAr, formatSalaryRangeIQD } from '../lib/format';
 import type { PartnerSummary } from '../lib/messaging';
-import { createBookingInSupabase, upsertProfileInSupabase } from '../lib/supabase';
+import {
+  createBookingInSupabase,
+  SUPABASE_AUTO_CONNECT_ENABLED,
+  upsertProfileInSupabase,
+} from '../lib/supabase';
 import type { JobListing, UserProfile } from '../types';
 
 interface JobDetailPanelProps {
@@ -45,19 +50,29 @@ export function JobDetailPanel({
     setUploadingCv(true);
     setFeedback(null);
     try {
-      const fileId = `supa_cv_${Date.now()}`;
+      const fileId = `cv_${Date.now()}`;
       setAttachedFileId(fileId);
       setAttachedFilename(file.name);
       if (currentUser) {
-        const updated = await upsertProfileInSupabase({
-          id: currentUser.id,
-          full_name: currentUser.name,
-          email: currentUser.email,
-          role: currentUser.role,
-          specialty: currentUser.specialty,
-          cv_file_id: fileId,
-          cv_filename: file.name,
-        });
+        const updated = SUPABASE_AUTO_CONNECT_ENABLED
+          ? await upsertProfileInSupabase({
+              id: currentUser.id,
+              full_name: currentUser.name,
+              email: currentUser.email,
+              role: currentUser.role,
+              specialty: currentUser.specialty,
+              cv_file_id: fileId,
+              cv_filename: file.name,
+            })
+          : upsertMockUser({
+              id: currentUser.id,
+              full_name: currentUser.name,
+              email: currentUser.email,
+              role: currentUser.role,
+              specialty: currentUser.specialty,
+              cv_file_id: fileId,
+              cv_filename: file.name,
+            });
         onUserUpdated({ ...currentUser, ...updated, cv_file_id: fileId, cv_filename: file.name });
       }
       setFeedback({ type: 'ok', text: `تم إرفاق السيرة الذاتية: ${file.name}` });
@@ -73,24 +88,38 @@ export function JobDetailPanel({
     setSubmitting(true);
     setFeedback(null);
     try {
-      await createBookingInSupabase({
-        user_name: currentUser?.name || 'زائر منصة درب',
-        target_title: job.title,
-        booking_type: 'job_application',
-        status: 'pending',
-        expert_id: job.id,
-        expert_name: job.company_name,
-        seeker_id: currentUser?.id,
-        notes: coverNote || `سيرة ذاتية: ${attachedFilename || currentUser?.cv_filename || 'ملف درب'}`,
-      });
+      if (SUPABASE_AUTO_CONNECT_ENABLED) {
+        await createBookingInSupabase({
+          user_name: currentUser?.name || 'زائر منصة درب',
+          target_title: job.title,
+          booking_type: 'job_application',
+          status: 'pending',
+          expert_id: job.id,
+          expert_name: job.company_name,
+          seeker_id: currentUser?.id,
+          notes: coverNote || `سيرة ذاتية: ${attachedFilename || currentUser?.cv_filename || 'ملف درب'}`,
+        });
+      } else {
+        createMockJobApplication({
+          job,
+          applicant_id: currentUser?.id || 'guest_visitor',
+          applicant_name: currentUser?.name || 'زائر منصة درب',
+          applicant_title: currentUser?.title || 'باحث عن عمل',
+          applicant_email: currentUser?.email || '',
+          applicant_governorate: currentUser?.governorate || 'بغداد',
+          cover_note: coverNote,
+          cv_file_id: attachedFileId || currentUser?.cv_file_id || '',
+          cv_filename: attachedFilename || currentUser?.cv_filename || 'السيرة الذاتية',
+        });
+      }
       onApplied(job.id);
       setShowApplyForm(false);
       setCoverNote('');
-      setFeedback({ type: 'ok', text: 'تم إرسال طلب التوظيف وحفظه في Supabase بنجاح.' });
+      setFeedback({ type: 'ok', text: 'تم إرسال طلب التوظيف بنجاح.' });
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر إرسال طلب التوظيف إلى Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر إرسال طلب التوظيف.',
       });
     } finally {
       setSubmitting(false);

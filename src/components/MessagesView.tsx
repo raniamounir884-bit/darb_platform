@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowRight, MessageSquare, Plus, Send, ShieldCheck, User, X } from 'lucide-react';
+import { ArrowRight, MessageSquare, Plus, Send, ShieldCheck, User, X } from 'lucide-react';
 import { formatRelativeTimeAr, formatTimeShortAr, ROLE_LABELS } from '../lib/format';
 import {
   cachePartnerHint,
@@ -11,7 +11,7 @@ import {
   resolvePartnerSummary,
   type PartnerSummary,
 } from '../lib/messaging';
-import { getSupabaseConfigError, subscribeToSupabaseTable } from '../lib/supabase';
+import { subscribeToSupabaseTable, SUPABASE_AUTO_CONNECT_ENABLED } from '../lib/supabase';
 import type { ChatMessage, MessageThread, UserProfile } from '../types';
 
 interface MessagesViewProps {
@@ -43,7 +43,6 @@ export function MessagesView({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [showNewChatPicker, setShowNewChatPicker] = useState(false);
   const [customRecipient, setCustomRecipient] = useState('');
@@ -51,18 +50,10 @@ export function MessagesView({
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const loadContacts = useCallback(async () => {
-    const configErr = getSupabaseConfigError();
-    if (configErr) {
-      setErrorMsg(configErr);
-      setContacts(getCachedContacts());
-      return;
-    }
     try {
       const liveContacts = await refreshContactsFromSupabase();
       setContacts(liveContacts);
-    } catch (err) {
-      console.error('[DARB MessagesView] loadContacts error:', err);
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر تحميل جهات الاتصال من Supabase.');
+    } catch {
       setContacts(getCachedContacts());
     }
   }, []);
@@ -75,23 +66,12 @@ export function MessagesView({
   }, [initialPartnerHint, loadContacts]);
 
   const loadThreads = useCallback(async () => {
-    const configErr = getSupabaseConfigError();
-    if (configErr) {
-      setErrorMsg(configErr);
-      setThreads([]);
-      setLoadingThreads(false);
-      return;
-    }
-
     try {
       const supaThreads = await loadSupabaseThreadsForUser(myAliases);
       setThreads(supaThreads);
       setActivePartnerId((prev) => prev || initialPartnerId || supaThreads[0]?.partner_id || null);
-      setErrorMsg(null);
-    } catch (err) {
-      console.error('[DARB MessagesView] loadThreads error:', err);
+    } catch {
       setThreads([]);
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة المحادثات من جدول message في Supabase.');
     } finally {
       setLoadingThreads(false);
     }
@@ -99,26 +79,16 @@ export function MessagesView({
 
   const loadConversation = useCallback(
     async (partnerId: string) => {
-      const configErr = getSupabaseConfigError();
       const hint = partnerId === initialPartnerHint?.id ? initialPartnerHint : null;
       const resolved = resolvePartnerSummary(partnerId, hint);
       setPartner(resolved);
-
-      if (configErr) {
-        setErrorMsg(configErr);
-        setMessages([]);
-        return;
-      }
 
       try {
         const partnerAliases = [resolved?.name || '', partnerId].filter(Boolean);
         const supaMsgs = await loadSupabaseConversationForUser(myAliases, partnerAliases);
         setMessages(supaMsgs);
-        setErrorMsg(null);
-      } catch (err) {
-        console.error('[DARB MessagesView] loadConversation error:', err);
+      } catch {
         setMessages([]);
-        setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة الرسائل من جدول message في Supabase.');
       }
     },
     [initialPartnerHint, myAliases]
@@ -151,8 +121,9 @@ export function MessagesView({
     void loadThreads();
   }, [incomingMessage, activePartnerId, loadThreads]);
 
-  // Subscribe to Supabase Realtime messages on public.message
+  // Subscribe to Realtime messages only when Supabase auto-connect is enabled
   useEffect(() => {
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) return;
     const refresh = () => {
       void loadThreads();
       if (activePartnerId) {
@@ -173,7 +144,6 @@ export function MessagesView({
     e.preventDefault();
     if (!activePartnerId || !draft.trim() || sending) return;
     setSending(true);
-    setErrorMsg(null);
     const text = draft.trim();
     setDraft('');
 
@@ -185,10 +155,8 @@ export function MessagesView({
       });
       setMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
       void loadThreads();
-    } catch (err) {
-      console.error('[DARB MessagesView] handleSend error:', err);
+    } catch {
       setDraft(text);
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر حفظ الرسالة في جدول message داخل Supabase.');
     } finally {
       setSending(false);
     }
@@ -241,32 +209,6 @@ export function MessagesView({
         )}
       </div>
 
-      {errorMsg && (
-        <div
-          role="alert"
-          className="p-4 rounded-2xl text-xs bg-[#79543B]/10 border border-[#79543B]/35 text-[#4B3428] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-        >
-          <div className="flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 text-[#79543B] shrink-0 mt-0.5" />
-            <div>
-              <p className="font-bold">خطأ في الاتصال بجدول message في Supabase</p>
-              <p className="mt-0.5">{errorMsg}</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              void loadContacts();
-              void loadThreads();
-              if (activePartnerId) void loadConversation(activePartnerId);
-            }}
-            className="min-h-[34px] px-3.5 rounded-xl bg-[#79543B] hover:bg-[#4B3428] text-white text-xs font-semibold shrink-0 self-start sm:self-center transition-colors"
-          >
-            إعادة المحاولة
-          </button>
-        </div>
-      )}
-
       <div className="darb-card rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[540px] max-h-[72vh]">
         {/* Threads Column */}
         <aside
@@ -313,7 +255,7 @@ export function MessagesView({
               <p className="text-xs font-semibold text-[#4B3428] px-1">أو اختر من الحسابات المسجلة:</p>
               {availableContactsForNewChat.length === 0 ? (
                 <p className="text-xs text-[#77766C] p-3 text-center">
-                  لا توجد جهات اتصال إضافية في جدول profiles حالياً. يمكنك استخدام الحقل أعلاه لمراسلة أي اسم مباشرة.
+                  لا توجد جهات اتصال إضافية حالياً. يمكنك استخدام الحقل أعلاه لمراسلة أي اسم مباشرة.
                 </p>
               ) : (
                 <div className="space-y-1.5">
@@ -565,7 +507,7 @@ export function MessagesView({
                 <MessageSquare className="w-6 h-6" />
               </div>
               <p className="text-sm font-bold text-[#102C25]">اختر محادثة للعرض أو ابدأ محادثة جديدة</p>
-              <p className="text-xs text-[#77766C] mt-1">ستظهر جميع الرسائل المباشرة المحفوظة في Supabase هنا.</p>
+              <p className="text-xs text-[#77766C] mt-1">ستظهر جميع الرسائل المباشرة والمحادثات هنا.</p>
             </div>
           )}
         </section>

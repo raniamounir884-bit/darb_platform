@@ -11,6 +11,14 @@ import {
 } from 'lucide-react';
 import { CONSULTATION_STATUS_LABELS, formatIQD, formatRelativeTimeAr, ROLE_LABELS } from '../lib/format';
 import {
+  getMockConsultations,
+  getMockMessages,
+  getMockUsers,
+  updateMockConsultationStatus,
+  updateMockUserAdminFields,
+} from '../lib/demoData';
+import {
+  SUPABASE_AUTO_CONNECT_ENABLED,
   fetchAllMessagesFromSupabase,
   fetchAllProfilesFromSupabase,
   fetchBookingsFromSupabase,
@@ -42,6 +50,29 @@ export function AdminDashboard() {
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const loadOverview = useCallback(async () => {
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+      const users = getMockUsers();
+      const { bookings } = getMockConsultations();
+      const messages = getMockMessages();
+      const verifications = users.filter((u) => u.verification_status === 'pending');
+
+      setData({
+        stats: {
+          total_users: users.length,
+          experts: users.filter((u) => u.role === 'expert').length,
+          employers: users.filter((u) => u.role === 'employer').length,
+          bookings: bookings.length,
+          messages: messages.length,
+          pending_verifications: verifications.length,
+        },
+        users: [...users],
+        bookings: [...bookings],
+        verifications,
+      });
+      setLoading(false);
+      return;
+    }
+
     const configErr = getSupabaseConfigError();
     if (configErr) {
       setFeedback({ type: 'err', text: configErr });
@@ -73,11 +104,11 @@ export function AdminDashboard() {
         verifications,
       });
     } catch (err) {
-      console.error('[DARB AdminDashboard] Failed to load overview from Supabase:', err);
+      console.error('[DARB AdminDashboard] Failed to load overview:', err);
       setData(null);
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر قراءة بيانات الإدارة من Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر قراءة بيانات الإدارة.',
       });
     } finally {
       setLoading(false);
@@ -89,6 +120,19 @@ export function AdminDashboard() {
   }, [loadOverview]);
 
   async function handleVerification(userId: string, decision: 'approved' | 'rejected') {
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+      updateMockUserAdminFields(userId, {
+        verified: decision === 'approved',
+        verification_status: decision,
+      });
+      setFeedback({
+        type: 'ok',
+        text: decision === 'approved' ? 'تم توثيق الحساب بنجاح.' : 'تم رفض طلب التوثيق.',
+      });
+      await loadOverview();
+      return;
+    }
+
     try {
       await updateProfileAdminFieldsInSupabase(userId, {
         verified: decision === 'approved',
@@ -96,19 +140,26 @@ export function AdminDashboard() {
       });
       setFeedback({
         type: 'ok',
-        text: decision === 'approved' ? 'تم توثيق الحساب في Supabase بنجاح.' : 'تم رفض طلب التوثيق.',
+        text: decision === 'approved' ? 'تم توثيق الحساب بنجاح.' : 'تم رفض طلب التوثيق.',
       });
       await loadOverview();
     } catch (err) {
       console.error('[DARB AdminDashboard] handleVerification error:', err);
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر تحديث التوثيق في Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر تحديث التوثيق.',
       });
     }
   }
 
   async function handleToggleSuspend(userId: string, suspend: boolean) {
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+      updateMockUserAdminFields(userId, { is_suspended: suspend });
+      setFeedback({ type: 'ok', text: suspend ? 'تم تعليق الحساب.' : 'تم إعادة تفعيل الحساب.' });
+      await loadOverview();
+      return;
+    }
+
     try {
       await updateProfileAdminFieldsInSupabase(userId, { is_suspended: suspend });
       setFeedback({ type: 'ok', text: suspend ? 'تم تعليق الحساب.' : 'تم إعادة تفعيل الحساب.' });
@@ -117,24 +168,34 @@ export function AdminDashboard() {
       console.error('[DARB AdminDashboard] handleToggleSuspend error:', err);
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الحساب في Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الحساب.',
       });
     }
   }
 
   async function handleBookingStatus(bookingId: string, status: 'confirmed' | 'completed' | 'cancelled') {
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+      updateMockConsultationStatus(bookingId, status);
+      setFeedback({
+        type: 'ok',
+        text: 'تم تحديث حالة الحجز بنجاح.',
+      });
+      await loadOverview();
+      return;
+    }
+
     try {
       await updateBookingStatusInSupabase(bookingId, status);
       setFeedback({
         type: 'ok',
-        text: 'تم تحديث حالة الحجز في جدول bookings بنجاح.',
+        text: 'تم تحديث حالة الحجز بنجاح.',
       });
       await loadOverview();
     } catch (err) {
       console.error('[DARB AdminDashboard] handleBookingStatus error:', err);
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الحجز في Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الحجز.',
       });
     }
   }
@@ -153,7 +214,7 @@ export function AdminDashboard() {
       <div className="p-4 rounded-2xl bg-[#79543B]/10 border border-[#79543B]/35 text-[#4B3428] text-sm flex items-start gap-2.5">
         <AlertCircle className="w-5 h-5 text-[#79543B] shrink-0 mt-0.5" />
         <div>
-          <p className="font-bold">تعذر تحميل لوحة الإدارة من Supabase</p>
+          <p className="font-bold">تعذر تحميل بيانات لوحة الإدارة</p>
           {feedback && <p className="text-xs mt-1">{feedback.text}</p>}
         </div>
       </div>
@@ -286,7 +347,7 @@ export function AdminDashboard() {
         <div className="darb-card rounded-2xl divide-y divide-[#EEE8DC] overflow-hidden">
           {data.bookings.length === 0 ? (
             <div className="p-10 text-center text-sm text-[#77766C]">
-              لا توجد حجوزات مسجلة في جدول bookings حتى الآن.
+              لا توجد حجوزات مسجلة حتى الآن.
             </div>
           ) : (
             data.bookings.map((booking) => {

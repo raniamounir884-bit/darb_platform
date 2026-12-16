@@ -1,24 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
+import { ArrowLeft, Briefcase, MapPin, ShieldCheck, Star, UserCheck } from 'lucide-react';
+import { getMockExperts, getMockJobs, getMockUsers } from '../lib/demoData';
+import { formatIQD, formatRelativeTimeAr, formatSalaryRangeIQD } from '../lib/format';
 import {
-  AlertCircle,
-  ArrowLeft,
-  Briefcase,
-  Calendar,
-  Clock,
-  MessageSquare,
-  ShieldCheck,
-  Star,
-  UserCheck,
-  Users,
-} from 'lucide-react';
-import { CONSULTATION_STATUS_LABELS, formatIQD, formatRelativeTimeAr } from '../lib/format';
-import {
-  fetchPlatformStatsFromSupabase,
-  getSupabaseConfigError,
+  fetchLiveExpertsFromSupabase,
+  fetchLiveJobsFromSupabase,
   subscribeToSupabaseTable,
-  type PlatformStatsSnapshot,
+  SUPABASE_AUTO_CONNECT_ENABLED,
 } from '../lib/supabase';
-import type { UserProfile } from '../types';
+import type { JobListing, UserProfile } from '../types';
 
 interface HomeViewProps {
   currentUser: UserProfile | null;
@@ -27,61 +17,83 @@ interface HomeViewProps {
   onOpenAuth: (mode: 'login' | 'register') => void;
 }
 
-const EMPTY_STATS: PlatformStatsSnapshot = {
-  profilesCount: 0,
-  expertsCount: 0,
-  employersCount: 0,
-  bookingsCount: 0,
-  messagesCount: 0,
-  featuredExperts: [],
-  recentBookings: [],
-};
-
-export function HomeView({ currentUser, onNavigateTab, onOpenAuth }: HomeViewProps) {
-  const [stats, setStats] = useState<PlatformStatsSnapshot>(EMPTY_STATS);
+export function HomeView({ currentUser, onNavigateTab, onSelectJob, onOpenAuth }: HomeViewProps) {
+  const [highlights, setHighlights] = useState({ jobsCount: 0, expertsCount: 0, employersCount: 0 });
+  const [featuredJobs, setFeaturedJobs] = useState<JobListing[]>([]);
+  const [featuredExperts, setFeaturedExperts] = useState<UserProfile[]>([]);
   const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [heroImgError, setHeroImgError] = useState(false);
   const [onboardingStep, setOnboardingStep] = useState(0);
 
-  const loadFromSupabase = useCallback(async () => {
-    const configErr = getSupabaseConfigError();
-    if (configErr) {
-      setErrorMsg(configErr);
-      setStats(EMPTY_STATS);
+  const loadHomeData = useCallback(async () => {
+    setLoading(true);
+
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+      const mockJobs = getMockJobs();
+      const mockExperts = getMockExperts();
+      const employersCount = new Set(
+        [
+          ...mockJobs.map((j) => j.company_name).filter(Boolean),
+          ...getMockUsers()
+            .filter((u) => u.role === 'employer')
+            .map((u) => u.company_name || u.name),
+        ].filter(Boolean)
+      ).size;
+
+      setFeaturedJobs(mockJobs.slice(0, 4));
+      setFeaturedExperts(mockExperts.slice(0, 3));
+      setHighlights({
+        jobsCount: mockJobs.length,
+        expertsCount: mockExperts.length,
+        employersCount,
+      });
       setLoading(false);
       return;
     }
 
-    setLoading(true);
-    setErrorMsg(null);
     try {
-      const snapshot = await fetchPlatformStatsFromSupabase();
-      setStats(snapshot);
-    } catch (err) {
-      console.error('[DARB HomeView] Failed to load platform stats from Supabase:', err);
-      setStats(EMPTY_STATS);
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة البيانات من قاعدة بيانات Supabase.');
+      const [liveJobs, liveExperts] = await Promise.all([
+        fetchLiveJobsFromSupabase(),
+        fetchLiveExpertsFromSupabase(),
+      ]);
+      const uniqueCompanies = new Set(liveJobs.map((j) => j.company_name).filter(Boolean));
+      setFeaturedJobs(liveJobs.slice(0, 4));
+      setFeaturedExperts(liveExperts.slice(0, 3));
+      setHighlights({
+        jobsCount: liveJobs.length,
+        expertsCount: liveExperts.length,
+        employersCount: uniqueCompanies.size,
+      });
+    } catch {
+      const mockJobs = getMockJobs();
+      const mockExperts = getMockExperts();
+      setFeaturedJobs(mockJobs.slice(0, 4));
+      setFeaturedExperts(mockExperts.slice(0, 3));
+      setHighlights({
+        jobsCount: mockJobs.length,
+        expertsCount: mockExperts.length,
+        employersCount: new Set(mockJobs.map((j) => j.company_name)).size,
+      });
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadFromSupabase();
-    const unsubProfiles = subscribeToSupabaseTable('profiles', () => void loadFromSupabase());
-    const unsubBookings = subscribeToSupabaseTable('bookings', () => void loadFromSupabase());
-    const unsubMessages = subscribeToSupabaseTable('message', () => void loadFromSupabase());
-    const onFocus = () => void loadFromSupabase();
+    void loadHomeData();
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) return;
+
+    const unsubProfiles = subscribeToSupabaseTable('profiles', () => void loadHomeData());
+    const unsubJobs = subscribeToSupabaseTable('jobs', () => void loadHomeData());
+    const onFocus = () => void loadHomeData();
     window.addEventListener('focus', onFocus);
 
     return () => {
       unsubProfiles();
-      unsubBookings();
-      unsubMessages();
+      unsubJobs();
       window.removeEventListener('focus', onFocus);
     };
-  }, [loadFromSupabase]);
+  }, [loadHomeData]);
 
   return (
     <div className="space-y-10">
@@ -101,10 +113,10 @@ export function HomeView({ currentUser, onNavigateTab, onOpenAuth }: HomeViewPro
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <button
               type="button"
-              onClick={() => onNavigateTab('experts')}
+              onClick={() => onNavigateTab('jobs')}
               className="min-h-[48px] px-6 rounded-xl bg-[#173D32] hover:bg-[#285746] border border-[#B69A68]/45 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors shadow-sm"
             >
-              <span>استشارة خبير مهني</span>
+              <span>تصفح الوظائف المتاحة</span>
               <ArrowLeft className="w-4 h-4 text-[#B69A68]" />
             </button>
 
@@ -119,10 +131,10 @@ export function HomeView({ currentUser, onNavigateTab, onOpenAuth }: HomeViewPro
             ) : (
               <button
                 type="button"
-                onClick={() => onNavigateTab('messages')}
+                onClick={() => onNavigateTab('experts')}
                 className="min-h-[48px] px-5 rounded-xl bg-[#79543B] hover:bg-[#4B3428] text-white text-sm font-semibold transition-colors"
               >
-                الرسائل المباشرة
+                استشارة خبير مهني
               </button>
             )}
           </div>
@@ -146,66 +158,39 @@ export function HomeView({ currentUser, onNavigateTab, onOpenAuth }: HomeViewPro
         </div>
       </section>
 
-      {errorMsg && (
-        <div
-          role="alert"
-          className="p-4 rounded-2xl bg-[#79543B]/10 border border-[#79543B]/35 text-[#4B3428] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-5 h-5 text-[#79543B] shrink-0 mt-0.5" />
-            <div>
-              <p className="font-bold">تعذر الاتصال بقاعدة بيانات Supabase</p>
-              <p className="text-xs mt-0.5">{errorMsg}</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => void loadFromSupabase()}
-            className="min-h-[38px] px-4 rounded-xl bg-[#79543B] hover:bg-[#4B3428] text-white text-xs font-semibold shrink-0 self-start sm:self-center transition-colors"
-          >
-            إعادة المحاولة
-          </button>
-        </div>
-      )}
-
-      {/* Live Supabase Platform Metrics Row (profiles, bookings, message) */}
+      {/* Platform Metrics Row */}
       <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="darb-card rounded-2xl p-5 flex items-center justify-between">
           <div>
-            <p className="text-xs text-[#77766C]">الأعضاء والملفات المسجلة</p>
+            <p className="text-xs text-[#77766C]">وظائف نشطة حالياً</p>
             <p className="text-2xl font-bold text-[#173D32] tabular-nums mt-1">
-              {loading ? '...' : stats.profilesCount}
-            </p>
-            <p className="text-[11px] text-[#77766C] mt-0.5 tabular-nums">
-              {stats.expertsCount} خبير · {stats.employersCount} شركة
+              {loading ? '...' : highlights.jobsCount}
             </p>
           </div>
           <div className="w-11 h-11 rounded-xl bg-[#EEE8DC] flex items-center justify-center">
-            <Users className="w-5 h-5 text-[#79543B]" />
+            <Briefcase className="w-5 h-5 text-[#79543B]" />
           </div>
         </div>
         <div className="darb-card rounded-2xl p-5 flex items-center justify-between">
           <div>
-            <p className="text-xs text-[#77766C]">الحجوزات والاستشارات</p>
+            <p className="text-xs text-[#77766C]">خبراء ومستشارون مهنيون</p>
             <p className="text-2xl font-bold text-[#173D32] tabular-nums mt-1">
-              {loading ? '...' : stats.bookingsCount}
+              {loading ? '...' : highlights.expertsCount}
             </p>
-            <p className="text-[11px] text-[#77766C] mt-0.5">طلبات الجلسات والكورسات</p>
           </div>
           <div className="w-11 h-11 rounded-xl bg-[#EEE8DC] flex items-center justify-center">
-            <Calendar className="w-5 h-5 text-[#79543B]" />
+            <UserCheck className="w-5 h-5 text-[#79543B]" />
           </div>
         </div>
         <div className="darb-card rounded-2xl p-5 flex items-center justify-between">
           <div>
-            <p className="text-xs text-[#77766C]">الرسائل المباشرة</p>
+            <p className="text-xs text-[#77766C]">شركات ومؤسسات عراقية</p>
             <p className="text-2xl font-bold text-[#173D32] tabular-nums mt-1">
-              {loading ? '...' : stats.messagesCount}
+              {loading ? '...' : highlights.employersCount}
             </p>
-            <p className="text-[11px] text-[#77766C] mt-0.5">رسائل متبادلة في المنصة</p>
           </div>
           <div className="w-11 h-11 rounded-xl bg-[#EEE8DC] flex items-center justify-center">
-            <MessageSquare className="w-5 h-5 text-[#B69A68]" />
+            <ShieldCheck className="w-5 h-5 text-[#B69A68]" />
           </div>
         </div>
       </section>
@@ -218,7 +203,7 @@ export function HomeView({ currentUser, onNavigateTab, onOpenAuth }: HomeViewPro
             <p className="text-xs text-[#4B3428] mt-1">اختر الخطوة للتعرف على المزايا والانتقال المباشر</p>
           </div>
           <div className="inline-flex items-center gap-1 p-1 bg-[#F7F4ED] border border-[#E5DED1] rounded-xl self-start">
-            {['01. الملف والسيرة', '02. الخبراء', '03. الرسائل'].map((label, idx) => (
+            {['01. الملف والسيرة', '02. الوظائف', '03. الخبراء'].map((label, idx) => (
               <button
                 key={label}
                 type="button"
@@ -237,21 +222,21 @@ export function HomeView({ currentUser, onNavigateTab, onOpenAuth }: HomeViewPro
           {[
             {
               step: '01. أنشئ ملفك وسيرتك الذاتية',
-              desc: 'سجّل كباحث عن عمل أو خبير أو صاحب عمل، واحفظ بياناتك وتخصصك مباشرة في قاعدة البيانات.',
+              desc: 'سجّل كباحث عن عمل أو خبير أو صاحب عمل، وارفع سيرتك الذاتية لتكون جاهزة للتقديم الفوري.',
               cta: currentUser ? 'إدارة الملف الشخصي' : 'إنشاء حساب الآن',
               action: () => (currentUser ? onNavigateTab('profile') : onOpenAuth('register')),
             },
             {
-              step: '02. استشر وتدرّب مع الخبراء',
+              step: '02. ابحث في محافظات العراق',
+              desc: 'استخدم فلاتر المحافظة ونمط العمل والراتب بالدينار العراقي للوصول إلى الفرص الأنسب لمهاراتك.',
+              cta: 'تصفح الوظائف',
+              action: () => onNavigateTab('jobs'),
+            },
+            {
+              step: '03. استشر وتواصل مباشرة',
               desc: 'احصل على 4 استشارات مجانية أولاً، وبعدها يمكنك التحويل للاستشارة المدفوعة أو التسجيل في كورس تدريبي.',
               cta: 'استعراض الخبراء',
               action: () => onNavigateTab('experts'),
-            },
-            {
-              step: '03. تواصل عبر الرسائل الفورية',
-              desc: 'راسل الخبراء وأصحاب العمل مباشرة وتابع جميع حجوزاتك وجلساتك المحفوظة لحظة بلحظة.',
-              cta: 'فتح الرسائل',
-              action: () => onNavigateTab('messages'),
             },
           ].map((item, idx) => {
             const active = onboardingStep === idx;
@@ -291,72 +276,67 @@ export function HomeView({ currentUser, onNavigateTab, onOpenAuth }: HomeViewPro
         </div>
       </section>
 
-      {/* Recent Bookings from public.bookings */}
+      {/* Featured Jobs */}
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-xl sm:text-2xl font-bold text-[#102C25]">أحدث الحجوزات والاستشارات</h2>
-            <p className="text-xs text-[#77766C] mt-0.5">بيانات حية من جدول الحجوزات في Supabase</p>
+            <h2 className="text-xl sm:text-2xl font-bold text-[#102C25]">أحدث الفرص الوظيفية</h2>
+            <p className="text-xs text-[#77766C] mt-0.5">فرص عمل محدثة من شركات عراقية موثوقة</p>
           </div>
           <button
             type="button"
-            onClick={() => onNavigateTab('experts')}
+            onClick={() => onNavigateTab('jobs')}
             className="min-h-[40px] px-3 text-sm font-semibold text-[#79543B] hover:text-[#4B3428] hover:underline whitespace-nowrap"
           >
-            حجز استشارة جديدة
+            عرض كل الوظائف
           </button>
         </div>
 
         {loading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {[1, 2].map((i) => (
-              <div key={i} className="h-32 rounded-2xl bg-[#EEE8DC]/60 border border-[#E5DED1] animate-pulse" />
+              <div key={i} className="h-36 rounded-2xl bg-[#EEE8DC]/60 border border-[#E5DED1] animate-pulse" />
             ))}
-          </div>
-        ) : stats.recentBookings.length === 0 ? (
-          <div className="darb-card rounded-2xl p-8 text-center text-sm text-[#77766C]">
-            لا توجد حجوزات مسجلة في جدول bookings حتى الآن.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {stats.recentBookings.map((booking) => {
-              const statusMeta = CONSULTATION_STATUS_LABELS[booking.status] || CONSULTATION_STATUS_LABELS.pending;
-              return (
-                <button
-                  key={booking.id}
-                  type="button"
-                  onClick={() => onNavigateTab('experts')}
-                  className="text-right darb-card rounded-2xl hover:border-[#173D32] p-5 transition-all flex flex-col justify-between gap-3"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2 text-xs text-[#77766C]">
-                      <span className="font-semibold text-[#4B3428]">{booking.seeker_name}</span>
-                      <span className={`px-2.5 py-0.5 rounded-lg text-[11px] font-semibold ${statusMeta.tone}`}>
-                        {statusMeta.label}
-                      </span>
-                    </div>
-                    <h3 className="text-base font-bold text-[#252D27] mt-1.5">{booking.topic}</h3>
-                    <div className="flex items-center gap-2 text-xs text-[#77766C] mt-2">
-                      <span className="inline-flex items-center gap-1 font-mono-num">
-                        <Clock className="w-3.5 h-3.5 text-[#79543B]" />
-                        {formatRelativeTimeAr(booking.created_at)}
-                      </span>
-                    </div>
+            {featuredJobs.map((job) => (
+              <button
+                key={job.id}
+                type="button"
+                onClick={() => onSelectJob(job.id)}
+                className="text-right darb-card rounded-2xl hover:border-[#173D32] p-5 transition-all flex flex-col justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs text-[#77766C]">
+                    <span className="font-semibold text-[#4B3428]">{job.company_name}</span>
+                    {job.company_verified && <ShieldCheck className="w-3.5 h-3.5 text-[#B69A68]" />}
                   </div>
-                  <div className="pt-3 border-t border-[#EEE8DC] w-full flex items-center justify-between">
-                    <span className="text-sm font-bold text-[#173D32] font-mono-num">
-                      {booking.fee_iqd === 0 ? 'مجانية (0 د.ع)' : formatIQD(booking.fee_iqd)}
+                  <h3 className="text-base font-bold text-[#252D27] mt-1">{job.title}</h3>
+                  <div className="flex items-center gap-2 text-xs text-[#77766C] mt-2">
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5 text-[#79543B]" />
+                      {job.governorate}
                     </span>
-                    <span className="text-xs font-semibold text-[#79543B]">إدارة الجلسات ←</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{job.work_type}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatRelativeTimeAr(job.created_at)}</span>
                   </div>
-                </button>
-              );
-            })}
+                </div>
+                <div className="pt-3 border-t border-[#EEE8DC] w-full flex items-center justify-between">
+                  <span className="text-sm font-bold text-[#173D32] font-mono-num">
+                    {formatSalaryRangeIQD(job.salary_min_iqd, job.salary_max_iqd)}
+                  </span>
+                  <span className="text-xs font-semibold text-[#79543B]">التفاصيل والتقديم ←</span>
+                </div>
+              </button>
+            ))}
           </div>
         )}
       </section>
 
-      {/* Featured Experts from public.profiles */}
+      {/* Featured Experts */}
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <div>
@@ -378,13 +358,9 @@ export function HomeView({ currentUser, onNavigateTab, onOpenAuth }: HomeViewPro
               <div key={i} className="h-32 rounded-2xl bg-[#EEE8DC]/60 border border-[#E5DED1] animate-pulse" />
             ))}
           </div>
-        ) : stats.featuredExperts.length === 0 ? (
-          <div className="darb-card rounded-2xl p-8 text-center text-sm text-[#77766C]">
-            لا يوجد خبراء مسجلون في جدول profiles (role = expert) حالياً.
-          </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {stats.featuredExperts.map((exp) => (
+            {featuredExperts.map((exp) => (
               <button
                 key={exp.id}
                 type="button"

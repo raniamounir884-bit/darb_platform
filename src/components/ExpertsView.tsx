@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  AlertCircle,
   Calendar,
   CheckCircle2,
   Clock,
@@ -13,14 +12,20 @@ import {
   User,
   X,
 } from 'lucide-react';
+import {
+  createMockConsultation,
+  getMockConsultations,
+  getMockExperts,
+  updateMockConsultationStatus,
+} from '../lib/demoData';
 import { filterExpertsList } from '../lib/filters';
 import { CONSULTATION_STATUS_LABELS, formatIQD } from '../lib/format';
 import {
   createBookingInSupabase,
   fetchBookingsFromSupabase,
   fetchLiveExpertsFromSupabase,
-  getSupabaseConfigError,
   subscribeToSupabaseTable,
+  SUPABASE_AUTO_CONNECT_ENABLED,
   updateBookingStatusInSupabase,
 } from '../lib/supabase';
 import { IRAQI_GOVERNORATES, JOB_CATEGORIES, type Consultation, type UserProfile } from '../types';
@@ -44,7 +49,6 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
   const [experts, setExperts] = useState<UserProfile[]>([]);
   const [consultations, setConsultations] = useState<Consultation[]>([]);
   const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const activeUserName = currentUser?.name || 'زائر منصة درب';
   const [freeConsultationsUsed, setFreeConsultationsUsed] = useState<number>(0);
@@ -74,34 +78,29 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
     setNotes('');
   }
 
-  const fetchSupabaseExperts = useCallback(async () => {
-    const configErr = getSupabaseConfigError();
-    if (configErr) {
-      setErrorMsg(configErr);
-      setSourceExperts([]);
+  const loadExperts = useCallback(async () => {
+    setLoading(true);
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+      setSourceExperts(getMockExperts());
       setLoading(false);
       return;
     }
 
-    setLoading(true);
-    setErrorMsg(null);
     try {
       const liveExperts = await fetchLiveExpertsFromSupabase();
       setSourceExperts(liveExperts);
-    } catch (err) {
-      console.error('[DARB ExpertsView] Failed to fetch experts from profiles:', err);
-      setSourceExperts([]);
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة الخبراء من Supabase.');
+    } catch {
+      setSourceExperts(getMockExperts());
     } finally {
       setLoading(false);
     }
   }, []);
 
-  const fetchSupabaseBookings = useCallback(async () => {
-    const configErr = getSupabaseConfigError();
-    if (configErr) {
-      setErrorMsg(configErr);
-      setConsultations([]);
+  const loadBookings = useCallback(async () => {
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+      const res = getMockConsultations(currentUser?.name);
+      setConsultations(res.bookings);
+      persistFreeCount(res.freeUsed);
       return;
     }
 
@@ -109,37 +108,39 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
       const res = await fetchBookingsFromSupabase(activeUserName);
       setConsultations(res.bookings);
       persistFreeCount(res.freeUsed);
-    } catch (err) {
-      console.error('[DARB ExpertsView] Failed to fetch bookings:', err);
-      setConsultations([]);
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة الحجوزات من Supabase.');
+    } catch {
+      const res = getMockConsultations(currentUser?.name);
+      setConsultations(res.bookings);
+      persistFreeCount(res.freeUsed);
     }
-  }, [activeUserName, persistFreeCount]);
+  }, [activeUserName, currentUser?.name, persistFreeCount]);
 
   useEffect(() => {
     setExperts(filterExpertsList(sourceExperts, { q: query, governorate, specialty }));
   }, [sourceExperts, query, governorate, specialty]);
 
   useEffect(() => {
-    void fetchSupabaseBookings();
-    const unsubBookings = subscribeToSupabaseTable('bookings', () => {
-      void fetchSupabaseBookings();
-    });
+    void loadBookings();
 
     if (subTab === 'consultations') {
       setLoading(true);
-      void fetchSupabaseBookings().finally(() => setLoading(false));
+      void loadBookings().finally(() => setLoading(false));
     } else {
-      void fetchSupabaseExperts();
+      void loadExperts();
     }
 
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) return;
+
+    const unsubBookings = subscribeToSupabaseTable('bookings', () => {
+      void loadBookings();
+    });
     const unsubProfiles = subscribeToSupabaseTable('profiles', () => {
-      void fetchSupabaseExperts();
+      void loadExperts();
     });
     const onFocus = () => {
-      void fetchSupabaseBookings();
+      void loadBookings();
       if (subTab !== 'consultations') {
-        void fetchSupabaseExperts();
+        void loadExperts();
       }
     };
     window.addEventListener('focus', onFocus);
@@ -149,7 +150,7 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
       unsubProfiles();
       window.removeEventListener('focus', onFocus);
     };
-  }, [subTab, fetchSupabaseExperts, fetchSupabaseBookings]);
+  }, [subTab, loadExperts, loadBookings]);
 
   async function handleBookSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -178,27 +179,40 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
     const nextRemaining = Math.max(0, MAX_FREE_CONSULTATIONS - nextUsed);
 
     const successText = isCourse
-      ? `تم إرسال طلب التسجيل في الكورس مع ${bookingExpert.name} وحفظه في Supabase (رسوم الكورس: ${formatIQD(effectiveFee)}).`
+      ? `تم إرسال طلب التسجيل في الكورس مع ${bookingExpert.name} بنجاح (رسوم الكورس: ${formatIQD(effectiveFee)}).`
       : isPaidConsultation
-        ? `تم إرسال طلب الاستشارة المدفوعة مع ${bookingExpert.name} وحفظه في Supabase (${formatIQD(effectiveFee)}).`
+        ? `تم إرسال طلب الاستشارة المدفوعة مع ${bookingExpert.name} بنجاح (${formatIQD(effectiveFee)}).`
         : nextRemaining === 0
-          ? `تم حجز الاستشارة المجانية الرابعة والأخيرة مع ${bookingExpert.name} وحفظها في Supabase. استهلكت رصيدك المجاني (4/4).`
-          : `تم حجز الاستشارة المجانية مع ${bookingExpert.name} وحفظها في Supabase. المتبقي من رصيدك المجاني: ${nextRemaining} من أصل ${MAX_FREE_CONSULTATIONS}.`;
+          ? `تم حجز الاستشارة المجانية الرابعة والأخيرة مع ${bookingExpert.name}. استهلكت رصيدك المجاني (4/4).`
+          : `تم حجز الاستشارة المجانية مع ${bookingExpert.name} بنجاح. المتبقي من رصيدك المجاني: ${nextRemaining} من أصل ${MAX_FREE_CONSULTATIONS}.`;
 
     try {
-      const created = await createBookingInSupabase({
-        user_name: activeUserName,
-        target_title: normalizedTopic || bookingExpert.name,
-        booking_type: apiBookingType,
-        status: 'pending',
-        expert_id: bookingExpert.id,
-        expert_name: bookingExpert.name,
-        seeker_id: currentUser?.id,
-        scheduled_date: date,
-        scheduled_time: time,
-        notes,
-        fee_iqd: effectiveFee,
-      });
+      const created = SUPABASE_AUTO_CONNECT_ENABLED
+        ? await createBookingInSupabase({
+            user_name: activeUserName,
+            target_title: normalizedTopic || bookingExpert.name,
+            booking_type: apiBookingType,
+            status: 'pending',
+            expert_id: bookingExpert.id,
+            expert_name: bookingExpert.name,
+            seeker_id: currentUser?.id,
+            scheduled_date: date,
+            scheduled_time: time,
+            notes,
+            fee_iqd: effectiveFee,
+          })
+        : createMockConsultation({
+            user_name: activeUserName,
+            target_title: normalizedTopic || bookingExpert.name,
+            booking_type: apiBookingType,
+            expert_id: bookingExpert.id,
+            expert_name: bookingExpert.name,
+            seeker_id: currentUser?.id,
+            scheduled_date: date,
+            scheduled_time: time,
+            notes,
+            fee_iqd: effectiveFee,
+          });
       setConsultations((prev) => [created, ...prev]);
       if (!isCourse && !isPaidConsultation) {
         persistFreeCount(freeConsultationsUsed + 1);
@@ -210,7 +224,7 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر حفظ الحجز في Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر حفظ الحجز.',
       });
     } finally {
       setSubmitting(false);
@@ -220,7 +234,11 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
   async function handleUpdateStatus(id: string, status: 'confirmed' | 'completed' | 'cancelled') {
     const target = consultations.find((c) => c.id === id);
     try {
-      await updateBookingStatusInSupabase(id, status);
+      if (SUPABASE_AUTO_CONNECT_ENABLED) {
+        await updateBookingStatusInSupabase(id, status);
+      } else {
+        updateMockConsultationStatus(id, status);
+      }
       setConsultations((prev) => prev.map((c) => (c.id === id ? { ...c, status } : c)));
       if (status === 'cancelled' && target && target.fee_iqd === 0 && target.status !== 'cancelled') {
         persistFreeCount(Math.max(0, freeConsultationsUsed - 1));
@@ -228,7 +246,7 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الحجز في Supabase.',
+        text: err instanceof Error ? err.message : 'تعذر تحديث حالة الحجز.',
       });
     }
   }
@@ -264,31 +282,6 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
           </button>
         </div>
       </div>
-
-      {errorMsg && (
-        <div
-          role="alert"
-          className="p-4 rounded-2xl bg-[#79543B]/10 border border-[#79543B]/35 text-[#4B3428] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-5 h-5 text-[#79543B] shrink-0 mt-0.5" />
-            <div>
-              <p className="font-bold">فشل تحميل البيانات من Supabase</p>
-              <p className="text-xs mt-0.5">{errorMsg}</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              void fetchSupabaseBookings();
-              if (subTab !== 'consultations') void fetchSupabaseExperts();
-            }}
-            className="min-h-[38px] px-4 rounded-xl bg-[#79543B] hover:bg-[#4B3428] text-white text-xs font-semibold shrink-0 self-start sm:self-center transition-colors"
-          >
-            إعادة المحاولة
-          </button>
-        </div>
-      )}
 
       {feedback && (
         <div
@@ -395,7 +388,7 @@ export function ExpertsView({ currentUser, onMessageUser }: ExpertsViewProps) {
             <div className="darb-card rounded-2xl p-10 text-center space-y-3">
               <p className="text-base font-bold text-[#102C25]">لم يتم العثور على خبراء مطابقين</p>
               <p className="text-sm text-[#77766C]">
-                تأكد من وجود حسابات خبراء (role = expert) في جدول profiles داخل Supabase أو جرّب تعديل خيارات التخصص والمحافظة.
+                جرّب تعديل خيارات التخصص أو المحافظة لعرض جميع الخبراء المتاحين.
               </p>
               <button
                 type="button"

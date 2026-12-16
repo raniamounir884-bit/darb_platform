@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  AlertCircle,
   Bookmark,
   Briefcase,
   CheckCircle2,
@@ -9,6 +8,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
+import { getMockJobApplications, getMockJobs } from '../lib/demoData';
 import { filterJobsList } from '../lib/filters';
 import {
   APPLICATION_STATUS_LABELS,
@@ -18,8 +18,8 @@ import {
 import {
   fetchJobApplicationsFromSupabase,
   fetchLiveJobsFromSupabase,
-  getSupabaseConfigError,
   subscribeToSupabaseTable,
+  SUPABASE_AUTO_CONNECT_ENABLED,
 } from '../lib/supabase';
 import {
   IRAQI_GOVERNORATES,
@@ -59,7 +59,6 @@ export function JobsView({
   const [jobs, setJobs] = useState<JobListing[]>([]);
   const [applications, setApplications] = useState<JobApplication[]>([]);
   const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedJob, setSelectedJob] = useState<JobListing | null>(null);
   const [mobileModalOpen, setMobileModalOpen] = useState(false);
 
@@ -98,45 +97,37 @@ export function JobsView({
     [initialJobId]
   );
 
-  const fetchSupabaseJobs = useCallback(async () => {
-    const configErr = getSupabaseConfigError();
-    if (configErr) {
-      setErrorMsg(configErr);
-      setSourceJobs([]);
+  const loadJobs = useCallback(async () => {
+    setLoading(true);
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+      setSourceJobs(getMockJobs());
       setLoading(false);
       return;
     }
 
-    setLoading(true);
-    setErrorMsg(null);
     try {
       const liveJobs = await fetchLiveJobsFromSupabase();
       setSourceJobs(liveJobs);
-    } catch (err) {
-      setSourceJobs([]);
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر تحميل الوظائف من Supabase.');
+    } catch {
+      setSourceJobs(getMockJobs());
     } finally {
       setLoading(false);
     }
   }, []);
 
-  const fetchApplications = useCallback(async () => {
-    const configErr = getSupabaseConfigError();
-    if (configErr) {
-      setErrorMsg(configErr);
-      setApplications([]);
+  const loadApplications = useCallback(async () => {
+    setLoading(true);
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+      setApplications(getMockJobApplications(currentUser?.name));
       setLoading(false);
       return;
     }
 
-    setLoading(true);
-    setErrorMsg(null);
     try {
       const apps = await fetchJobApplicationsFromSupabase(currentUser?.name || 'زائر منصة درب');
       setApplications(apps);
-    } catch (err) {
-      setApplications([]);
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر قراءة طلبات التوظيف من Supabase.');
+    } catch {
+      setApplications(getMockJobApplications(currentUser?.name));
     } finally {
       setLoading(false);
     }
@@ -150,22 +141,24 @@ export function JobsView({
 
   useEffect(() => {
     if (subTab === 'applications') {
-      void fetchApplications();
+      void loadApplications();
       return;
     }
-    void fetchSupabaseJobs();
+    void loadJobs();
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) return;
+
     const unsubscribe = subscribeToSupabaseTable('jobs', () => {
-      void fetchSupabaseJobs();
+      void loadJobs();
     });
     const onFocus = () => {
-      void fetchSupabaseJobs();
+      void loadJobs();
     };
     window.addEventListener('focus', onFocus);
     return () => {
       unsubscribe();
       window.removeEventListener('focus', onFocus);
     };
-  }, [subTab, fetchSupabaseJobs, fetchApplications]);
+  }, [subTab, loadJobs, loadApplications]);
 
   useEffect(() => {
     if (initialJobId) {
@@ -245,28 +238,6 @@ export function JobsView({
           </button>
         </div>
       </div>
-
-      {errorMsg && (
-        <div
-          role="alert"
-          className="p-4 rounded-2xl bg-[#79543B]/10 border border-[#79543B]/35 text-[#4B3428] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-5 h-5 text-[#79543B] shrink-0 mt-0.5" />
-            <div>
-              <p className="font-bold">فشل تحميل البيانات من Supabase</p>
-              <p className="text-xs mt-0.5">{errorMsg}</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => void (subTab === 'applications' ? fetchApplications() : fetchSupabaseJobs())}
-            className="min-h-[38px] px-4 rounded-xl bg-[#79543B] hover:bg-[#4B3428] text-white text-xs font-semibold shrink-0 self-start sm:self-center transition-colors"
-          >
-            إعادة المحاولة
-          </button>
-        </div>
-      )}
 
       {subTab !== 'applications' ? (
         <>
@@ -385,7 +356,7 @@ export function JobsView({
               <p className="text-sm text-[#77766C]">
                 {subTab === 'saved'
                   ? 'احفظ الوظائف التي تهمك للعودة إليها والتقديم لاحقاً.'
-                  : 'تأكد من وجود وظائف منشورة في جدول jobs داخل Supabase أو جرّب تعديل الفلاتر.'}
+                  : 'جرّب تعديل كلمات البحث أو خيارات التصفية لعرض جميع الفرص المتاحة.'}
               </p>
               <button
                 type="button"

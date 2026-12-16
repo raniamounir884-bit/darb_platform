@@ -20,9 +20,11 @@ import { MessagesView } from './components/MessagesView';
 import { NotificationsView } from './components/NotificationsView';
 import { ProfileView } from './components/ProfileView';
 import { setAuthToken } from './lib/api';
+import { DEMO_NOTIFICATIONS } from './lib/demoData';
 import { ROLE_LABELS } from './lib/format';
 import { cachePartnerHint, type PartnerSummary } from './lib/messaging';
 import {
+  SUPABASE_AUTO_CONNECT_ENABLED,
   fetchProfileByEmailFromSupabase,
   fetchProfileByIdFromSupabase,
   isSupabaseConfigured,
@@ -51,9 +53,9 @@ export default function App() {
   const [chatPartnerHint, setChatPartnerHint] = useState<PartnerSummary | null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
 
-  // Restore active user profile from Supabase session on reload
+  // Restore active user profile from Supabase session on reload (only when auto-connect is enabled)
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) return;
+    if (!SUPABASE_AUTO_CONNECT_ENABLED || !isSupabaseConfigured || !supabase) return;
     const client = supabase;
 
     const restoreSessionProfile = async () => {
@@ -91,6 +93,9 @@ export default function App() {
   function handleAuthenticated(token: string, user: UserProfile) {
     setAuthToken(token);
     setCurrentUser(user);
+    if (!SUPABASE_AUTO_CONNECT_ENABLED) {
+      setNotifications(DEMO_NOTIFICATIONS.map((n) => ({ ...n, user_id: user.id })));
+    }
     if (user.role === 'admin') {
       setActiveTab('admin');
     } else if (user.role === 'employer') {
@@ -101,7 +106,7 @@ export default function App() {
   }
 
   function handleLogout() {
-    if (isSupabaseConfigured && supabase) {
+    if (SUPABASE_AUTO_CONNECT_ENABLED && isSupabaseConfigured && supabase) {
       void supabase.auth.signOut();
     }
     setAuthToken(null);
